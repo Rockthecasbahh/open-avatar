@@ -1,0 +1,11 @@
+out/
+build/
+/tinkerglass/
+*.o
+*.so
+*.bin
+!assets/*.bin
+*.iq
+*.cf32
+__pycache__/
+.DS_Store

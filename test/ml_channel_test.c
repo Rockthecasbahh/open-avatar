@@ -1,0 +1,58 @@
+/* ml_channel_test.c - the channels, what is allowed, and the choice among them (ml_channel.h of the mod). SPDX-License-Identifier: AGPL-3.0-or-later */
+#include <stdio.h>
+#include <stdlib.h>
+#include "ml_channel.h"
+static int wrong;
+#define OK(x, ...) do { const int y_ = (x); if (!y_) wrong++; printf("  %s ", y_ ? "right" : "WRONG"); printf(__VA_ARGS__); printf("\n"); } while (0)
+static void quiet(mlc_seen *s) { memset(s, 0, sizeof(mlc_seen) * MLC_CHANNELS); for (int i = 0; i < MLC_CHANNELS; i++) s[i].have = 1, s[i].low = 40; }
+#define AT(f) mlc_at(f)
+int main(void) {
+    mlc_seen s[MLC_CHANNELS]; int n = 0, m = 0, w = 0, e = 0;
+    for (int i = 0; i < MLC_CHANNELS; i++) { n += mlc_allowed(i, 0); m += mlc_allowed(i, 1); const int f = ml_channels[i].mhz; if (mlc_allowed(i, 0)) e += f - 10 < 5725 || f + 10 > 5875; if (mlc_wide(i, 0)) w += f - 20 < 5725 || f + 20 > 5875; }
+    OK(n == 4 && m == 8 && !e && !w, "without FCC %d channels, with it %d; the four and their 40 MHz lie within 5725..5875", n, m);
+    OK(!mlc_wide(AT(5735), 0) && mlc_wide(AT(5735), 1) && !mlc_wide(AT(5660), 1) && !mlc_wide(AT(5914), 1), "40 MHz: not on 5735 without FCC, never on 5660 and 5914");
+    OK(mlc_power_ok(10, 0) && !mlc_power_ok(19, 0) && !mlc_power_ok(26, 0) && mlc_power_ok(26, 1) && !mlc_power_ok(27, 1) && !mlc_power_ok(11, 1), "power: 25 mW without FCC, up to 1200 mW with it, nothing else");
+    OK(!strcmp(mlc_name(AT(5770), 0), "CH2") && !strcmp(mlc_name(AT(5770), 1), "CH4"), "names as on the VRX: 5770 is CH2 without FCC, CH4 with it");
+    quiet(s); OK(mlc_best(s, AT(5770), 0, 1, 15, 1) == AT(5770), "all quiet: stays");
+    OK(mlc_best(s, AT(5878), 0, 1, 15, 1) != AT(5878) && mlc_allowed(mlc_best(s, AT(5878), 0, 1, 15, 1), 0), "on 5878 when FCC is turned off: goes to an allowed one");
+    s[AT(5770)].busy = 40; OK(mlc_best(s, AT(5770), 0, 1, 15, 1) == AT(5839), "a router on 5770: 5839 (the next ones hear it too)");
+    s[AT(5770)].busy = 8; OK(mlc_best(s, AT(5770), 0, 1, 15, 1) == AT(5770), "a little traffic: not worth the change");
+    quiet(s); s[AT(5839)].busy = 30; s[AT(5805)].busy = 30; s[AT(5770)].busy = 25; OK(mlc_best(s, AT(5839), 0, 0, 15, 1) == AT(5735), "24 Mbit/s wanted: the only quiet one, though it has no 40 MHz");
+    OK(mlc_best(s, AT(5839), 1, 1, 15, 1) == AT(5735), "with FCC and 50 Mbit/s: 5735 too, which has 40 MHz then");
+    s[AT(5735)].busy = 40; OK(mlc_best(s, AT(5839), 1, 1, 15, 1) == AT(5695), "that one busy as well: 5695");
+    quiet(s); s[AT(5770)].loss = 30; s[AT(5770)].loss_us = 1; OK(mlc_allowed(mlc_best(s, AT(5770), 1, 1, 15, 2), 0), "bad on 5770, all others quiet, with FCC: stays within 5725..5850");
+    quiet(s); s[AT(5839)].low = 55; OK(mlc_best(s, AT(5839), 0, 1, 15, 1) != AT(5839), "somebody sends all the time on 5839: away");
+    /* the watch: asked after every cycle of 6.97 ms. LOSS(ch): what is lost there, of a hundred */
+    { const mlc_now ground = { 1, 0, 1, 0, 0, 4 }, air = { 1, 1, 1, 0, 0, 4 }; mlc_now x; int at, moves; double t;
+#define RUN(now_, secs, LOSS) do { x = now_; moves = 0; t = -1; const uint64_t t0 = clk; while (clk - t0 < (uint64_t)((secs) * 1e6)) { const int c = at; x.right = 0; for (int b = 0; b < 4; b++) x.right += rand() % 1000 >= 10 * (LOSS); \
+        const int to = mlc_cycle(&v, s, at, 1, 1, &x, clk); clk += 6969u; (void)c; if (to >= 0) { if (!mlc_wide(to, 1)) narrow++; if (t < 0) t = (clk - t0) / 1e6; moves++; at = to; mlc_arrived(&v); clk += 60000u; } } } while (0)
+#define NEW do { quiet(s); memset(&v, 0, sizeof v); at = AT(5770); } while (0)
+      static mlc_watch v; uint64_t clk = 1000000u; int narrow = 0; srand(1);
+      NEW; RUN(air, 600, 1); OK(!moves, "ten minutes with 1 %% lost: stays");
+      NEW; RUN(ground, 600, 2); OK(!moves, "with 2 %%, on the ground: stays");
+      NEW; RUN(air, 1.9, 100); OK(!moves, "in the first 2 s of a link: stays");
+      NEW; RUN(air, 10, 0); RUN(air, 5, c == AT(5770) ? 25 : 0); OK(moves == 1 && t < .6, "25 %% lost here, none elsewhere: %d move after %.2f s, to %d", moves, t, ml_channels[at].mhz);
+      RUN(air, 600, 0); OK(!moves, "good there: stays");
+      NEW; RUN(air, 10, 0); RUN(air, 5, c == AT(5770) ? 60 : 0); OK(moves == 1 && t < .3, "60 %% lost: %d move after %.2f s", moves, t);
+      NEW; RUN(air, 10, 0); { mlc_now z = air; z.noisy = 1; RUN(z, 5, c == AT(5770) ? 100 : 0); } OK(moves == 1 && t < .1, "nothing comes any more, the noise up: %d move after %.2f s", moves, t);
+      NEW; RUN(air, 10, 0); RUN(air, 5, c == AT(5770) ? 100 : 0); OK(moves == 1 && t < .1, "nothing comes, no noise: %d move after %.2f s", moves, t);
+      NEW; RUN(air, 10, 0); { mlc_now z = air; z.fade = 1; RUN(z, 5, c == AT(5770) ? 100 : 0); } OK(moves == 1 && t > .4 && t < .55, "nothing comes and the signal is down: %d move after %.2f s", moves, t);
+      NEW; RUN(air, 10, 0); { mlc_now z = air; z.fade = 1; RUN(z, 5.0, 25); } OK(!moves, "25 %% lost with the signal down: left to the rate's rule");
+      NEW; RUN(air, 10, 0); RUN(air, .07, 100); RUN(air, 30, 0); OK(!moves, "nothing for 70 ms, then well again: stays");
+      NEW; RUN(air, 10, 0); RUN(air, 30, c == AT(5770) ? 5 : 0); OK(!moves, "5 %% lost while armed: stays");
+      NEW; RUN(ground, 10, 0); RUN(ground, 30, c == AT(5770) ? 5 : 0); OK(moves == 1 && t < 6, "5 %% lost, not armed: %d move after %.1f s", moves, t);
+      NEW; RUN(air, 10, 0); RUN(air, 5, (int)((clk / 6969u) % 143u) < 20 && c == AT(5770) ? 90 : 0); OK(moves == 1, "a burst of 0.14 s every second: %d move after %.2f s", moves, t);
+      NEW; RUN(air, 10, 0); RUN(air, 60, 25); OK(moves >= 2 && moves <= 8, "all channels bad alike for a minute: %d moves", moves);
+      RUN(air, 3540, 25); OK(moves <= 80, "for an hour: %d more", moves); RUN(air, 200, 0); RUN(air, 5, c == at && moves == 0 ? 60 : 0); OK(moves >= 1 && t < .3, "well again for a while, then bad here: %.2f s", t);
+      NEW; RUN(air, 10, 0); RUN(air, 20, c == AT(5770) || c == AT(5735) || c == AT(5805) ? 50 : 0); OK(ml_channels[at].mhz != 5770 && ml_channels[at].mhz != 5735 && ml_channels[at].mhz != 5805 && moves <= 5, "three bad ones side by side: on %d after %d moves", ml_channels[at].mhz, moves);
+      /* live, 2026-12-29: 0.4 s of trouble every 12 s wherever we are; 0.7.3 left once in four */
+      NEW; RUN(air, 10, 0); { int left = 0; double worst = 0; for (int i = 0; i < 50; i++) { const int was = at; RUN(air, .4, c == was ? 60 : 0); left += moves == 1; if (t > worst) worst = t; RUN(air, 11.6, 0); left -= moves; } OK(left == 50 && worst < .3, "0.4 s of trouble every 12 s: left %d times of 50, after %.2f s at most", left, worst); }
+      NEW; RUN(air, 10, 0); { int tries = 0, first = -1, second = -1; double at2 = 0; const uint64_t t0 = clk; x = air; while (clk - t0 < 20000000u) { x.right = rand() % 4 > 1; const int to = mlc_cycle(&v, s, at, 1, 1, &x, clk); clk += 6969u; if (to >= 0) { if (!tries) first = to; else if (tries == 1) second = to, at2 = (clk - t0) / 1e6; tries++; clk += 90000u; mlc_refused(&v, s, to, clk); mlc_arrived(&v); } }
+        OK(tries >= 3 && tries <= 8 && second != first && at2 < 1, "the VTX does not come along: %d tries in 20 s, the second after %.2f s, to another one (%d, %d)", tries, at2, ml_channels[first].mhz, ml_channels[second].mhz); }
+      NEW; { mlc_now z = air; z.ok = 0; RUN(z, 60, 60); } OK(!moves, "no picture, or something else under way: never");
+      OK(!narrow, "never to one without room for 40 MHz while they run"); }
+    uint64_t t = 1000000u; int k;
+    srand(2); { int bad = 0; for (k = 0; k < 200000; k++) { for (int i = 0; i < MLC_CHANNELS; i++) s[i] = (mlc_seen){ rand() % 4 > 0, rand() % 101, 30 + rand() % 40, rand() % 100, (uint64_t)(rand() % 2) * t }; const int f = rand() % 2, b = mlc_best(s, rand() % (MLC_CHANNELS + 1) - 1, f, rand() % 2, 15, t); bad += !mlc_allowed(b, f); }
+      OK(!bad, "200000 made-up cases: never a channel that is not allowed"); }
+    printf("channels: %d wrong\n", wrong); return wrong != 0;
+}

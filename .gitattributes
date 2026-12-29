@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.bin binary
+*.rgba binary
+*.tgf binary
+*.npy binary
+*.ttf binary
+*.png binary

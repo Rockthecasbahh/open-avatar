@@ -1,0 +1,314 @@
+{
+  "$schema": "https://tinkerglass.org/contract/mod.schema.json",
+  "schema": 3,
+  "platforms": {
+    "zv902": "1.0.1600"
+  },
+  "sdk": "^1.0.0",
+  "id": "avatar",
+  "name": "open-avatar",
+  "version": "0.8.0",
+  "summary": "Unofficial open source video receiver for DJI Goggles 3: Walksnail Avatar (Moonlight) on the goggles' own radio.",
+  "description": "Experimental. OPEN AVATAR is one more aircraft in Select Aircraft: choosing it stops DJI's radio, tunes the goggles' own antennas to the Avatar VTX and shows its video. Holding Back, or choosing another aircraft, gives the radio back to DJI's firmware, also after a crash. The joystick pushed up opens a quick bar, pressed the menu, after the Avatar VRX's: channels and scan, binding a new VTX, the VTX's camera, power and recording, and the mod's own settings. Built on fpvOS's mod for the Goggles 3 (Benedikt Kleiner and contributors). Goggles 3 with firmware 01.00.1600 only.",
+  "authors": [
+    {
+      "name": "Benedikt Kleiner",
+      "github": "https://github.com/bkleiner"
+    },
+    {
+      "name": "open-avatar contributors"
+    }
+  ],
+  "license": "AGPL-3.0-or-later",
+  "links": {
+    "source": "https://github.com/Rockthecasbahh/open-avatar",
+    "homepage": "https://github.com/Rockthecasbahh/open-avatar#readme",
+    "issues": "https://github.com/Rockthecasbahh/open-avatar/issues"
+  },
+  "maturity": "alpha",
+  "default": false,
+  "images": [
+    "docs/images/screens.png"
+  ],
+  "requires": {
+    "core.menu": "^1.0.0",
+    "core.display": "^1.0.0"
+  },
+  "capabilities": [
+    "adds an OPEN AVATAR row to the stock Select Aircraft menu; choosing it starts a session, choosing another aircraft there or holding Back ends it",
+    "restarts the goggles' O4 radio with a Moonlight receive program in its RAM while a session runs, and with DJI's firmware afterwards, also after a crash",
+    "transmits on 5.8 GHz while a session runs: the beacon the VTX needs to send its video, and the settings chosen in the menu, which the VTX keeps",
+    "does not start while Analog or OpenOFDM has the radio, or while an O4 aircraft is armed",
+    "shows the video on the goggles' video plane, and over it the link's numbers and, if asked for, the session's log (core.display's overlay card)",
+    "takes the joystick's press and its push up during a session, for its menu (core.display's lease)",
+    "keeps the bound VTX's number and the values sent to each VTX in its data folder",
+    "hides what DJI's OSD shows of an O4 link and its connection messages, keeps the goggles awake, and records with the goggles' own recorder during a session",
+    "answers DJI's repeated question for the last O4 background clip from memory during a session, which saves CPU",
+    "adds an open-avatar page to the tinkerglass console and a status row on Home"
+  ],
+  "assets": [
+    "assets/ml_tables.bin",
+    "assets/fpvos_dsp_boot.bin",
+    "assets/fpvos_dsp.bin",
+    "assets/ml_burst_boot.bin",
+    "assets/ml_burst4.bin",
+    "assets/ml_burst4w.bin",
+    "assets/ml_cells.bin",
+    "assets/ml_desc.bin",
+    "assets/ml_cells_qpsk.bin",
+    "assets/ml_cells_qam16.bin",
+    "assets/logo_tile.rgba",
+    "assets/logo_type.rgba",
+    "assets/logo_type_small.rgba",
+    "assets/body.tgf",
+    "assets/strong.tgf",
+    "assets/small.tgf",
+    "assets/title.tgf",
+    "assets/mono.tgf",
+    "assets/Quicksand-OFL.txt",
+    "assets/Atkinson-OFL.txt",
+    "THIRD-PARTY-NOTICES",
+    "NOTICE",
+    "LICENSE"
+  ],
+  "build": {
+    "preload": {
+      "src": [
+        "preload/avatar_preload.c",
+        "preload/aircraft.c",
+        "preload/clip_poll.c",
+        "preload/guard.c",
+        "preload/osd_feed.c",
+        "preload/record.c",
+        "preload/stock_osd.c"
+      ],
+      "include": [
+        "include",
+        "gen"
+      ]
+    },
+    "bins": {
+      "fpvos_view": {
+        "cflags": [
+          "-O3",
+          "-mcpu=cortex-a55"
+        ],
+        "src": [
+          "service/fpvos_view.c",
+          "service/open8030_mac.c",
+          "service/open8030_dev.c",
+          "service/ar8030_ldpc.c",
+          "service/ar8030_stream.c",
+          "service/ar8030_osd.c",
+          "service/ar8030_dsp_rx.c",
+          "service/ar8030_burst.c",
+          "service/ar8030_rx_wide.c",
+          "service/ar8030_tx.c",
+          "service/fpvos_rx.c",
+          "service/s2_loader.c",
+          "service/video_out.c",
+          "service/fpvos_enlarge.c",
+          "service/panel_out.c",
+          "service/fpvos_reply.c",
+          "service/fpvos_cmd_txcal.c",
+          "service/fpvos_cmd_mlreply.c",
+          "service/fpvos_cmd_mllink.c",
+          "service/ml_read.c",
+          "service/ml_bank_host.c",
+          "service/ml_wide_host.c",
+          "service/fpvos_join.c",
+          "service/fpvos_session.c",
+          "service/fpvos_osd_link.c",
+          "service/ml_pics.c"
+        ],
+        "include": [
+          "include",
+          "gen"
+        ],
+        "libs": [
+          "dl",
+          "m"
+        ]
+      },
+      "avatar": {
+        "src": [
+          "avatar.c"
+        ],
+        "use": [
+          "ui"
+        ]
+      },
+      "avatar_session": {
+        "src": [
+          "avatar_session.c",
+          "avatar_menu.c"
+        ],
+        "use": [
+          "ui"
+        ],
+        "include": [
+          "include"
+        ],
+        "libs": [
+          "m"
+        ]
+      }
+    },
+    "images": {
+      "fpvos_ap.bin": {
+        "src": "dsp/m7/ap_fpvos.c",
+        "ld": "dsp/m7/ap_fpvos.ld",
+        "max": 163840
+      },
+      "fpvos_l1c_standalone.bin": {
+        "src": "dsp/m7/l1c_fpvos.c",
+        "ld": "dsp/m7/l1c_fpvos.ld",
+        "max": 65536
+      }
+    }
+  },
+  "config": {
+    "fcc": {
+      "type": "bool",
+      "label": "FCC mode",
+      "default": false,
+      "live": true,
+      "help": "Off: the four channels allowed in Europe (5735, 5770, 5805, 5839 MHz) and 25 mW. On: all eight channels (also 5660, 5695, 5878 and 5914 MHz) and up to 1200 mW on an unlocked VTX. Only where your local rules allow it: turn it off before you travel."
+    },
+    "auto_channel": {
+      "type": "bool",
+      "label": "Automatic channel",
+      "default": true,
+      "live": true,
+      "help": "Listens to all allowed channels before the first call and takes the quietest. When the link gets bad it moves with the VTX to a better one within a third of a second, in the air too; the picture goes on. Turn it off when others fly near you on fixed channels."
+    },
+    "channel": {
+      "type": "enum",
+      "label": "Channel (MHz)",
+      "default": "5839",
+      "options": [
+        "5660",
+        "5695",
+        "5735",
+        "5770",
+        "5805",
+        "5839",
+        "5878",
+        "5914"
+      ],
+      "live": true,
+      "help": "5660, 5695, 5878 and 5914 are used in FCC mode only. The VTX follows by itself within about 15 seconds. With Automatic channel on this is where it begins."
+    },
+    "quality": {
+      "type": "enum",
+      "label": "Video rate",
+      "default": "40 MHz",
+      "options": [
+        "QPSK",
+        "16-QAM",
+        "64-QAM", "40 MHz"
+      ],
+      "live": true,
+      "help": "What the goggles ask the VTX for. QPSK: up to 8 Mbit/s, the most robust. 16-QAM: up to 16 Mbit/s, needs a stronger signal. 64-QAM: up to 24 Mbit/s, needs a strong one. 40 MHz: up to 50 Mbit/s in a channel twice as wide, on 5770, 5805 and 5839 MHz and in FCC mode also on 5695, 5735 and 5878; 24 on the others. The goggles ask for less by themselves while the signal is weak. In the menu: Settings, Bitrate."
+    },
+    "feed": {
+      "type": "bool",
+      "label": "Feed info",
+      "default": true,
+      "live": true,
+      "help": "Battery, bitrate, latency, distance, the VTX's state, channel and signal under the picture."
+    },
+    "osd": {
+      "type": "bool",
+      "label": "Betaflight OSD",
+      "default": true,
+      "live": true,
+      "help": "Shows the flight controller's OSD over the picture: MSP DisplayPort in Betaflight's HD layout (53 x 20). Its typeface: the OSD Fonts mod. The feed row goes to a line the OSD leaves free."
+    },
+    "debug": {
+      "type": "bool",
+      "label": "Debug line",
+      "default": false,
+      "live": true,
+      "help": "Pictures a second, signal levels and the VTX's temperature over the feed row."
+    },
+    "ranging": {
+      "type": "bool",
+      "label": "Distance",
+      "default": true,
+      "live": true,
+      "help": "An estimate from the signal's travel time, counted from where the VTX linked."
+    },
+    "weak_signal": {
+      "type": "bool",
+      "label": "Weak signal warning",
+      "default": true,
+      "live": true,
+      "help": "In the feed row, at one bar or none."
+    },
+    "low_battery": {
+      "type": "enum",
+      "label": "VTX battery warning",
+      "default": "3.5 V",
+      "options": [
+        "Off",
+        "3.3 V",
+        "3.4 V",
+        "3.5 V",
+        "3.6 V",
+        "3.7 V"
+      ],
+      "live": true,
+      "help": "Volts a cell, of the VTX's supply."
+    },
+    "overlay_logs": {
+      "type": "bool",
+      "label": "Overlay logs",
+      "default": false,
+      "live": true,
+      "help": "A card over the picture with the session's state, the decode per second and its last events, for troubleshooting."
+    },
+    "antennas": {
+      "type": "enum",
+      "label": "Antennas",
+      "default": "All four",
+      "options": [
+        "All four",
+        "Two",
+        "Antenna 0",
+        "Antenna 1"
+      ],
+      "live": true,
+      "help": "All four antennas combined, or fewer, to compare. The receiver starts again with it."
+    }
+  },
+  "menu": [
+    {
+      "label": "open-avatar",
+      "subtitle": "Start and stop, and the session's log",
+      "run": "avatar",
+      "page_label": "open-avatar",
+      "priority": 205
+    }
+  ],
+  "home": {
+    "order": 27,
+    "glyph": "picture",
+    "idle": "Off",
+    "hint": "In Select Aircraft, pick OPEN AVATAR",
+    "card": true,
+    "footer": "open-avatar",
+    "pills": [
+      "picture"
+    ],
+    "logs": [
+      {
+        "label": "Avatar",
+        "file": "avatar.log"
+      }
+    ]
+  },
+  "conflicts": {
+    "fpvos": "*"
+  }
+}
