@@ -32,7 +32,7 @@
   ],
   "requires": {
     "core.menu": "^1.0.0",
-    "core.display": "^1.0.0"
+    "core.display": "^1.2.0"
   },
   "capabilities": [
     "adds an OPEN AVATAR row to the stock Select Aircraft menu; choosing it starts a session, choosing another aircraft there or holding Back ends it",

@@ -41,7 +41,12 @@ You pick **OPEN AVATAR** in the goggles' Select Aircraft menu, like any other ai
 
 Nothing is written to DJI's system partition. tinkerglass lives beside DJI's software and falls back to the stock menu when something fails.
 
-### With the tinkerglass web app
+> [!IMPORTANT]
+> **The official web app cannot install open-avatar yet.** Open-avatar needs a tinkerglass newer than 0.4.0 (its display core from 1.2.0 on), and 0.4.0 is what the web app installs as of December 2026. The version is at the bottom of the web app's page. There is no release of open-avatar yet either. Until both are out, [build it](#build-it-without-the-web-app).
+
+### With the official tinkerglass web app
+
+Once tinkerglass is new enough:
 
 1. Switch the goggles on and connect them to the computer over USB.
    On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once: install it with [Zadig](https://zadig.akeo.ie).
@@ -50,7 +55,7 @@ Nothing is written to DJI's system partition. tinkerglass lives beside DJI's sof
 4. In the Overview open **More**, switch on **Developer mode**, and tick **Show and install untrusted mods**. The tick lasts for this visit only. "Untrusted" means that the tinkerglass project has not reviewed the mod, and that is the case here.
 5. Go to **Mods**, **Add or remove mods**, and add open-avatar in one of two ways:
    - paste the address of this repository: `https://github.com/Rockthecasbahh/open-avatar`
-   - or choose the file `tinkerglass-mod.zip` from the [latest release](https://github.com/Rockthecasbahh/open-avatar/releases/latest).
+   - or choose the file `tinkerglass-mod.zip` from the [releases](https://github.com/Rockthecasbahh/open-avatar/releases).
 6. **Preview**, then **Try** (until the goggles are switched off) or **Install** (stays).
 
 If your web app has no **Add or remove mods**, its build does not include the marketplace yet. Use the way below.
@@ -64,14 +69,16 @@ You need [Node.js](https://nodejs.org) 24 or newer, [pnpm](https://pnpm.io), `ad
 ```sh
 git clone https://github.com/tinkerglass-org/tinkerglass
 cd tinkerglass
+git checkout 965db8e                             # the version open-avatar is built and tested with
 pnpm install
 git clone https://github.com/Rockthecasbahh/open-avatar mods-external/avatar
+pnpm tg adb                                      # goggles on and plugged in: switches ADB over USB on
 pnpm tg doctor                                   # checks your tools and the goggles
 pnpm tg dev push avatar --preview                # builds, and shows what would change
 pnpm tg dev push avatar --confirm=HASH           # HASH: from the preview
 ```
 
-This puts it in the goggles' memory: switch them off and it is gone. For a ZIP that the web app can install:
+This puts it in the goggles' memory: switch them off and it is gone. Other tinkerglass mods that you do not name in the command are missing until then. For a ZIP that a web app can install, such as the one you start from the same checkout with `pnpm tg web`:
 
 ```sh
 pnpm tg dev pack --dir=mods-external/avatar      # writes out/tinkerglass-mod.zip
