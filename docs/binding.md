@@ -2,7 +2,7 @@
 
 How to bind a Walksnail Moonlight VTX to open-avatar, the unofficial open source video receiver for DJI Goggles 3. **Each VTX is bound once.** It is saved, and is meant to be recognised by itself from then on.
 
-Two Moonlights were bound this way on air. Those runs used the number of a real Walksnail VRX. Since 0.8.0 each pair of goggles makes up a number of its own; **whether a VTX accepts such a number has not been tried yet.**
+Two Moonlights were bound this way on air. Since 0.8.0 each pair of goggles makes up a number of its own; one of the Moonlights was bound to such a number on air and accepted it.
 
 ## Steps
 

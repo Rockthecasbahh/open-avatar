@@ -764,6 +764,7 @@ static int place(fpvos_video_out *v, int w, int h) {
 
 static void *enlarge_worker(void *arg) {
     fpvos_video_out *v = arg;
+    fpvos_video_first();        /* one more on the way of a picture (go_first()), with 720p only: until 0.8.0 an ordinary thread, and at 100 pictures a second half of them were overtaken here (live 2026-12-29) */
     int failed = 0;
     pthread_mutex_lock(&v->mu);
     while (!atomic_load(&v->stop)) {

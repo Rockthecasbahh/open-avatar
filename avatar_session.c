@@ -55,7 +55,7 @@
 #define IDLE_QUICK 10000                    /* the quick bar and the menu close by themselves */
 #define IDLE_MENU 30000
 #ifndef AVATAR_VERSION
-#define AVATAR_VERSION "0.8.0"
+#define AVATAR_VERSION "0.8.1"
 #endif
 
 static char g_run[256], g_root[256];
@@ -794,6 +794,35 @@ static int stock(void) {
     return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
 }
 
+/* DJI's screen copy (dji_media_server, for its recorder and the phone) uses the 2D engine 53 times a second, the one that enlarges our 720p pictures. Its thread is an ordinary one: put aside
+ * by our error correction while the engine is its own, it kept our pictures waiting for up to 99 ms (bench 2026-12-29: 78 of 100 pictures a second seen; with it before the error correction 91,
+ * 21 ms at most). So it goes first too while we run, and is put back at the end. The kernel's list of the engine's users takes a second to read: in a thread of its own */
+static struct { pthread_t t; int runs, n; pid_t tid[8]; } g_copy;
+static void *copy_first(void *u) {
+    char line[512];
+    FILE *f = fopen("/proc/c2d/status", "r");
+    while (f && fgets(line, sizeof line, f))
+        for (const char *s = line; (s = strchr(s, '[')); s++) {
+            int pid, tid;
+            const struct sched_param rt = { .sched_priority = 2 };
+            if (sscanf(s, "[%d-%d]", &pid, &tid) != 2 || pid == tid || g_copy.n == (int)(sizeof g_copy.tid / sizeof g_copy.tid[0])) continue;
+            if (sched_getscheduler(tid) == SCHED_OTHER && sched_setscheduler(tid, SCHED_FIFO, &rt) == 0) g_copy.tid[g_copy.n++] = tid;
+        }
+    if (f) fclose(f);
+    return u;
+}
+static void copy_start(void) { g_copy.runs = !getenv("AVATAR_COPY_PLAIN") && pthread_create(&g_copy.t, NULL, copy_first, NULL) == 0; }
+static void copy_back(void) {
+    const struct sched_param none = { 0 };
+    struct sched_param is;
+    if (!g_copy.runs) return;
+    pthread_join(g_copy.t, NULL);
+    int n = 0;
+    for (int i = 0; i < g_copy.n; i++)
+        if (sched_getscheduler(g_copy.tid[i]) == SCHED_FIFO && sched_getparam(g_copy.tid[i], &is) == 0 && is.sched_priority == 2) n += sched_setscheduler(g_copy.tid[i], SCHED_OTHER, &none) == 0;
+    logf_("DJI's screen copy went first (%d), back to ordinary (%d)", g_copy.n, n);
+}
+
 static int leave_asked(void) {
     char p[320];
     path_in(p, sizeof p, g_run, "leave");
@@ -940,6 +969,7 @@ int main(int argc, char **argv) {
         message_for(t, 4000);
         return 1;
     }
+    copy_start();
     if (tgc_mkdirs(DATA_DIR, 0755) < 0) logf_("%s: %s", DATA_DIR, strerror(errno));
     saved_load();
     config_load();
@@ -1076,6 +1106,7 @@ int main(int argc, char **argv) {
         { static int64_t next_home; if (now >= next_home) { next_home = now + 500; home(); } }
     }
     popup_close();
+    copy_back();
     const int back = stock();
     D.state = back ? "Radio NOT restored" : D.why[0] && !stop_at ? "Failed" : "Off";
     D.tone = back || (D.why[0] && !stop_at) ? TG_UI_DOT_RED : TG_UI_DOT_GREY;

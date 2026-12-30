@@ -26,6 +26,7 @@ typedef struct {
     /* the order */
     int64_t next, top;              /* -1: nothing yet */
     int depth;                      /* MLP_DEPTH, MLP_DEPTH40 */
+    int film;                       /* bench: whole pictures of another encoder (tools/make_film.py); rows cannot be made for them */
     uint8_t gone[256];              /* the numbers given up */
     struct { uint8_t have, runs; uint16_t n, run[MLP_RUNS][2]; uint8_t d[MLP_BLOCK]; } wait[256];     /* runs: 0 whole, else only these pieces are right */
     /* the units */

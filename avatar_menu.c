@@ -264,7 +264,11 @@ static void bars(tg_ui *ui, int x, int y, int n, uint32_t c) {      /* four, 44 
 
 /* ---- the feed row ---- */
 static int cells(int mv) { int n = (mv + 4349) / 4350; return n < 1 ? 1 : n; }
-static int low_battery(const av_live *l, const av_config *c) { return l->tel && c->lowbat && l->mv > 2500 && l->mv < cells(l->mv) * c->lowbat * 10; }
+/* A VTX on a 5 V supply or a USB plug reads 4.4 to 5.9 V: as two cells that would be under 3 V each, an empty battery (live 2026-12-29: 5.7 V, warned all the time). It is one only if it had more before */
+static int low_battery(const av_live *l, const av_config *c) {
+    const int n = cells(l->mv);
+    return l->tel && c->lowbat && l->mv > 2500 && l->mv < n * c->lowbat * 10 && (l->mv >= n * 3000 || l->mv_top >= n * 3000);
+}
 
 static int chan(const av_live *l) { const int c = l->hunt ? l->hunt - 1 : l->channel; return c >= 0 && c < AV_CHANNELS ? c : MLC_CHP; }   /* the one we are on */
 
@@ -1218,12 +1222,12 @@ void av_parse(av_live *l, const char *s) {
         else if (!strcmp(k, "dist")) l->dist = n;
         else if (!strcmp(k, "bars")) l->bars = n;
         else if (!strcmp(k, "level")) l->level = n;
-        else if (!strcmp(k, "mv")) { l->mv = n; l->tel = 1; }
+        else if (!strcmp(k, "mv")) { l->mv = n; l->tel = 1; if (n > l->mv_top) l->mv_top = n; }
         else if (!strcmp(k, "temp")) l->temp = n;
         else if (!strcmp(k, "snr")) l->snr = n;
         else if (!strcmp(k, "standby")) l->standby = n;
         else if (!strcmp(k, "armed")) l->armed = n;
-        else if (!strcmp(k, "vtx")) snprintf(l->vtx, sizeof l->vtx, "%.8s", v);
+        else if (!strcmp(k, "vtx")) { if (strncmp(l->vtx, v, 8)) l->mv_top = l->mv; snprintf(l->vtx, sizeof l->vtx, "%.8s", v); }
         else if (!strcmp(k, "size")) l->size = n;
         else if (!strcmp(k, "cam")) l->cam = n;
         else if (!strcmp(k, "bind")) l->bind = n;

@@ -79,7 +79,7 @@ static int sps_read(ml_pics *m) {
         const uint32_t neg = ue(&r), pos = ue(&r);
         if (neg != 1 || pos) return 0;
         const uint32_t d = ue(&r), used = u(&r, 1);
-        if (!i && (d || !used)) return 0;                   /* set 0: the picture before, used: what our rows need */
+        if (!i && (d || !used) && !m->film) return 0;                   /* set 0: the picture before, used: what our rows need */
     }
     if (u(&r, 1)) return 0;                                  /* long-term references */
     m->tmvp = (int)u(&r, 1);
@@ -94,13 +94,13 @@ static int pps_read(ml_pics *m) {
     rd r = { t, bare(m->pps.p + 2, n, t), 0, 0 };
     if (ue(&r) || ue(&r)) return 0;
     m->dep = (int)u(&r, 1); if (u(&r, 1)) return 0; m->extra = (int)u(&r, 3); u(&r, 1);
-    if (u(&r, 1)) return 0;                                  /* cabac_init_present */
+    if (u(&r, 1) && !m->film) return 0;                      /* cabac_init_present */
     if (ue(&r)) return 0; ue(&r); if (se(&r)) return 0;       /* one reference; QP 26 */
     u(&r, 2); if (u(&r, 1)) ue(&r); se(&r); se(&r);
     if (u(&r, 1) || u(&r, 1)) return 0; u(&r, 1);
     if (u(&r, 1) || u(&r, 1) || u(&r, 1)) return 0;           /* bypass, tiles, wavefronts */
     m->across = (int)u(&r, 1);
-    if (u(&r, 1)) return 0;                                  /* deblocking control */
+    if (u(&r, 1) && !m->film) return 0;                      /* deblocking control */
     return !r.bad;
 }
 static void params(ml_pics *m) { m->ok = m->vps.n > 2 && m->sps.n > 2 && m->pps.n > 2 && sps_read(m) && pps_read(m); }
@@ -127,7 +127,7 @@ static int head_read(const ml_pics *m, const uint8_t *s, size_t n, int key, head
         h->body = (r.i + 7) / 8;
     } else {
         h->poc_at = r.i; h->poc = (int)u(&r, m->poc_bits);
-        if (!u(&r, 1)) return -1;
+        if (!u(&r, 1)) return m->film ? 0 : -1;
         h->set = (int)u(&r, m->set_bits);
     }
     return r.bad ? -1 : 0;

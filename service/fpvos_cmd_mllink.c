@@ -2568,6 +2568,7 @@ int cmd_ml_link(int argc, char **argv) {
     c->ml_step = (int32_t)llround(ml_hz / 22.4e6 * 4294967296.0);
     c->d_seq = -1;
     if (view_dec && mlp_init(&c->pics, mld_au, c) != 0) return 1;
+    c->pics.film = c->x_play != NULL;
     if (view_out && !(c->v_keep = malloc(sizeof *c->v_keep * ML_VIEW_KEEP * ML_VIEW_WORDS))) return 1;
     c->slot_addr[0] = S2_TX_SLOT0;
     c->slot_addr[1] = S2_TX_SLOT1;

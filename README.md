@@ -42,7 +42,7 @@ You pick **OPEN AVATAR** in the goggles' Select Aircraft menu, like any other ai
 Nothing is written to DJI's system partition. tinkerglass lives beside DJI's software and falls back to the stock menu when something fails.
 
 > [!IMPORTANT]
-> **The official web app cannot install open-avatar yet.** Open-avatar needs a tinkerglass newer than 0.4.0 (its display core from 1.2.0 on), and 0.4.0 is what the web app installs as of December 2026. The version is at the bottom of the web app's page. There is no release of open-avatar yet either. Until both are out, [build it](#build-it-without-the-web-app).
+> **The official web app cannot install open-avatar yet.** Open-avatar needs a tinkerglass newer than 0.4.0 (its display core from 1.2.0 on), and 0.4.0 is what the web app installs as of December 2026. The version is at the bottom of the web app's page. The [release](https://github.com/Rockthecasbahh/open-avatar/releases) of open-avatar is out, but it needs that newer version. Until then, [build it](#build-it-without-the-web-app).
 
 ### With the official tinkerglass web app
 
@@ -106,7 +106,7 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 | Press the joystick | Full menu: channels and BIND, settings for camera, display, recording and device, the log |
 | Hold Back for 1.5 s, or choose another aircraft | Leaves open-avatar and gives the radio back to DJI |
 
-- **Mode.** *Standard* is 1080p at 60 pictures a second and asks for up to 50 Mbps in a 40 MHz wide channel. *High Frame Rate* is 720p at 100 pictures a second and up to 24 Mbps. With a weak signal the rate goes down by itself.
+- **Mode.** *Standard* is 1080p at 60 pictures a second and asks for up to 50 Mbps in a 40 MHz wide channel. *High Frame Rate* is 720p at 100 pictures a second and asks for up to 24 Mbps; **Bitrate** in the settings raises that to 50. With a weak signal the rate goes down by itself.
 - **Automatic channel** picks the quietest channel at the start and moves to a better one, together with the VTX, when the link gets bad. Switch it off when others fly near you on fixed channels.
 - **FCC mode** is off at first: four channels (5735, 5770, 5805, 5839 MHz) and 25 mW. Switched on, it offers 5660, 5695, 5878 and 5914 MHz too, and more power. Switch it on only where your rules allow it.
 - **Betaflight OSD** shows by itself when the flight controller sends one (MSP DisplayPort, HD layout).
@@ -114,7 +114,7 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 
 ## What was achieved so far, and what was tested
 
-**On air**, on a bench at a few metres and at low power, with one pair of Goggles 3 and two Moonlight VTXs. The longest run took about six minutes, the longest at the full rate two. The versions were 0.3 to 0.7.8.
+**On air**, on a bench at a few metres and at low power, with one pair of Goggles 3 and two Moonlight VTXs. The longest run took about six minutes, the longest at the full rate two. The versions were 0.3 to 0.8.1.
 
 | | Result |
 | --- | --- |
@@ -126,36 +126,53 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 | Automatic change of channel | the picture was back after 0.01 to 0.03 s |
 | VTX unplugged and plugged in again | *SIGNAL LOST* after 0.6 s; the picture came back at the full rate, 4 s after the VTX was heard again |
 | Binding | a second VTX was bound with its button, and the first one bound again without it |
+| Saved VTXs (0.8.0) | two Moonlights, one after the other, without BIND: each was recognised by itself and showed its picture |
+| A made-up number (0.8.0) | a Moonlight was bound to a number the goggles had made up, and then to another one |
+| Betaflight OSD (0.8.0) | a real flight controller's screen showed on the goggles' panel |
+| A disturbed channel (0.8.0) | with another strong transmitter on or near 5770 MHz and the automatic change of channel off, the picture was **not stable**: 7 to 15 Mbit/s, with glitches and stutter |
+| 100 pictures a second (0.8.1) | 720p for 100 seconds with the automatic change of channel on: 47 Mbit/s, 99 of 100 pictures shown, 34 ms from the camera to the panel. In 0.8.0 only half of them were shown |
 | Settings from the goggles | channel, power, picture size, ISO, shutter and saturation were taken by the VTX |
 
-**With the transmitter off**, on the goggles, with recorded or made-up signals. This is all that version 0.8.0 has seen so far:
+**With the transmitter off**, on the goggles, with recorded or made-up signals: the menu and settings staying responsive at 50 Mbps.
 
-- the Betaflight OSD, from a recorded VTX message to the panel
-- recognising a saved VTX by itself
-- a number of its own for each pair of goggles
-- the menu and settings staying responsive at 50 Mbps
+**On a PC**: 192 checks of the menu and 99 of whole sessions with a pretended receiver, all right in 0.8.1.
 
-**On a PC**: 183 checks of the menu and 99 of whole sessions with a pretended receiver, all right in 0.8.0.
+## Known issues
+
+As of version 0.8.1.
+
+| Issue | What you can do |
+| --- | --- |
+| **The official web app cannot install open-avatar yet.** It installs tinkerglass 0.4.0, and open-avatar needs a newer one. | [Build it](#build-it-without-the-web-app) |
+| **Interference can still cost picture.** A disturbance across four channels cost 5 seconds in 0.8.0. 0.8.1 goes to a channel farther away at once, which took 0.3 seconds in a simulation of the same case. On air it has only met a short disturbance so far. | Leave the automatic change of channel on, and keep Wi-Fi routers and other video links away |
+| **After a lost link** the picture needs about 4 seconds to come back once the VTX is heard again. | |
+| **Only two of the four antennas may work after the start**, which means less range. Seen in 3 of about 45 runs with the transmitter off; the cause is not known. | Leave open-avatar and open it again |
+| **Two antennas may stay turned down after strong interference.** Seen once, in 0.8.0. | Leave open-avatar and open it again |
+| **The delay swings between 29 and 38 ms** at 100 pictures a second, once in about 13 seconds, because the panel and the camera do not run at quite the same rate. | |
+| **5805 MHz is less steady** than the other channels at 50 Mbps: about 30 Mbit/s in our tests. | Use another channel |
+| **White balance does nothing.** The Moonlight takes the setting but does not change its picture. | |
+| **Race mode** is in the menu, but the Moonlight does not have it. | |
+
+**Fixed in 0.8.1**
+
+- At 720p with 100 pictures a second and 50 Mbps, only half of the pictures were shown, and late.
+- *VTX Low Battery* showed up when the VTX was fed by a 5 V supply instead of a battery.
+- The automatic change of channel tried the neighbours of a disturbed channel first, which are often disturbed as well.
 
 ## What's still untested
 
-- **Version 0.8.0 as a whole with a real VTX.** Everything in the "transmitter off" list still has to prove itself on air.
-- **Your goggles' own number.** Each pair of goggles makes up its own number, to which a VTX is bound. All live runs used the number of a real VRX. Whether a VTX accepts a made-up one is not known. If it does not, binding will fail.
 - **Flying.** Range, obstacles, movement, interference from other pilots, failsafe.
-- Changing between saved VTXs without BIND, and the Betaflight OSD with a real flight controller.
-- Runs longer than a few minutes, and heat. Once in many starts one of the receiver's programs hung for the rest of a run; the cause is not known.
+- Runs longer than a few minutes, and heat.
 - 5660 and 5914 MHz, and power levels above 700 mW.
 - The goggles' own recorder during a session.
 - Installing this repository through the web app. So far it was always built and pushed from a PC.
-- Any other VTX than the Moonlight, any other goggles, any other firmware. Race mode is in the menu but the Moonlight does not have it.
-
-Known not to work: the Moonlight takes the white balance setting but does not change its picture.
+- Any other VTX than the Moonlight, any other goggles, any other firmware.
 
 ## Next steps
 
-1. Prove 0.8.0 on air: a made-up number, saved VTXs, and the OSD of a real flight controller.
+1. A steady picture where the air is busy.
 2. Shorten the way back to the picture after a lost link by about two seconds.
-3. Long runs, heat, and the rare hang.
+3. Long runs, heat, and the start with only two antennas.
 4. Range and movement, on the ground first.
 5. Other Avatar VTXs, with help from people who own them.
 

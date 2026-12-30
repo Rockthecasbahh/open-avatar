@@ -39,6 +39,10 @@ int main(int argc, char **argv) {
     av_parse(&L, "ml-status link=video ok=100 kbps=5210 fps=59 ms=31 dist=42 bars=4 level=52 mv=8590 temp=48 snr=21 standby=1 armed=0 vtx=1902abcd size=1080 cam=100");
     OK(L.tel && L.mv == 8590 && L.kbps == 5210 && !strcmp(L.vtx, "1902abcd") && L.cam == 100 && L.dist == 42);
     OK(av_track(&M, &H, &L, now)); M.low = 2; /* (the 25 mW without FCC mode: tested further down) */ shot("feed_video", 0); C.debug = 1; L.temp = 93; L.bars = 1; L.ok = 61; shot("feed_hot_debug", 0); C.debug = 0; L.temp = 48; L.bars = 4; L.ok = 100;
+    /* the battery: a 5 V supply is no empty battery (live 2026-12-29: 5.7 V); one that was full and falls so far is; another VTX counts anew */
+    { av_live b; char t[64]; uint32_t c; memset(&b, 0, sizeof b); b.ms = b.dist = -1;
+#define LOWB(mv, id) (av_parse(&b, "ml-status link=video ok=100 kbps=5210 fps=59 mv=" #mv " vtx=" id), !strncmp(av_status(&b, &C, &c, t, sizeof t), "VTX Low", 7))
+      OK(!LOWB(5700, "19021234")); OK(!LOWB(5200, "19021234")); OK(!LOWB(8300, "19021234")); OK(LOWB(6700, "19021234")); OK(LOWB(5700, "19021234")); OK(!LOWB(5700, "1902abcd")); OK(LOWB(6300, "1902abcd")); OK(LOWB(3300, "19021234")); OK(!LOWB(4100, "19021234")); }
     /* the quick bar: ISO to 400, answered, kept */
     av_open(&M, 1); keys("rrr"); OK(M.tile == 3); shot("quick_iso", 1); keys("u"); shot("quick_iso_edit", 1); keys("uuu"); keys("o"); OK(!strcmp(did, "order cam 20 400"));
     L.cmd_id = ids; L.cmd_state = AV_SENDING; av_track(&M, &H, &L, now); OK(M.sent_id == ids && !M.known[AVS_ISO]); L.cmd_state = AV_DONE; av_track(&M, &H, &L, now); OK(!M.sent_id && M.known[AVS_ISO] && M.value[AVS_ISO] == 400); shot("quick_done", 1);

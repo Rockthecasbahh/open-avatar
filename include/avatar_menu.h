@@ -20,6 +20,7 @@ typedef struct {
     char    link[12];               /* off, wait, silent, pair, link, video */
     int     ok, kbps, fps, ms, dist, bars, level;
     int     mv, temp, snr, standby, armed; int tel;     /* the VTX's report; tel: there is one */
+    int     mv_top;                                     /* the most it had since it is linked */
     char    vtx[12];                /* its number, "" */
     int     size, cam;              /* 1080, 720; 60, 100 */
     int     mod;                    /* bits of a tone asked for now: 2, 4, 6; less than chosen while the signal is weak */
