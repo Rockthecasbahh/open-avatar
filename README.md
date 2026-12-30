@@ -23,9 +23,9 @@ Open-avatar is an unofficial open source video receiver for DJI Goggles 3. It is
 
 You pick **OPEN AVATAR** in the goggles' Select Aircraft menu, like any other aircraft. The mod stops DJI's radio, links with your VTX, shows its picture, and talks back to it, so channel, power and camera settings can be changed from the goggles. When you leave, DJI's radio comes back.
 
-![Four screens: the feed row under the picture, the quick bar, the channel page with the BIND button, and the camera settings](docs/images/screens.png)
+![An example of the view in the goggles: a valley with Betaflight's OSD, and under it open-avatar's row with battery, bitrate, latency, VTX status, distance, channel and signal](docs/images/flight.jpg)
 
-*The menu as the test program draws it on a PC, over a stand-in for the picture.*
+*An example, not a recording: a photo stands in for the camera. The row at the bottom is drawn by open-avatar's own code, with the bitrate and latency we measured; the Betaflight OSD above it and all other values are made up. Photo: tsvetomit_lazarov_isky on Pixabay.*
 
 **What you need**
 
@@ -34,6 +34,21 @@ You pick **OPEN AVATAR** in the goggles' Select Aircraft menu, like any other ai
 | Goggles | DJI Goggles 3 with firmware `01.00.1600`. No other goggles and no other firmware. |
 | VTX | Walksnail Avatar VTX |
 | Computer | a browser with WebUSB (Chrome, Edge and similar) and a USB cable |
+
+## Latency and bitrate
+
+From the moment the camera takes a picture until the panel shows it, measured on air by the goggles themselves. It has not been checked with an outside camera yet.
+
+| | 1080p, 60 pictures a second | 720p, 100 pictures a second |
+| --- | --- | --- |
+| **Latency, camera to panel** | **32 ms** (30 to 34) | **34 ms** (29 to 38) |
+| **Video bitrate** | **47 Mbps** | **47 Mbps** |
+| Pictures shown | all of 60,261 | 99 of 100 |
+| Length of the test | 17 minutes | 100 seconds |
+
+Where the 32 ms go: 21 ms for the camera, the VTX and the way through the air, 4 ms in the goggles' video decoder, and 7 ms until the panel's next refresh. The longest that a single picture took in the 17 minutes was 77 ms.
+
+The setting is called 50 Mbps. The Moonlight fills it with 47 Mbps of video; the link itself has room for about 60, by calculation.
 
 ## How to install it
 
@@ -99,71 +114,98 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 | Press the joystick | Full menu: channels and BIND, settings for camera, display, recording and device, the log |
 | Hold Back for 1.5 s, or choose another aircraft | Leaves open-avatar and gives the radio back to DJI |
 
+![Four example screens: the quick bar, the channel page with the Automatic switch and the BIND button, the settings, and the camera settings](docs/images/menus.jpg)
+
+*Example screens over photos: quick bar, channels, settings, camera. Photos: kevintong116 and DeniseHenze on Pixabay.*
+
 - **Mode.** *Standard* is 1080p at 60 pictures a second and asks for up to 50 Mbps in a 40 MHz wide channel. *High Frame Rate* is 720p at 100 pictures a second and asks for up to 24 Mbps; **Bitrate** in the settings raises that to 50. With a weak signal the rate goes down by itself.
-- **Automatic channel** picks the quietest channel at the start and moves to a better one, together with the VTX, when the link gets bad. Switch it off when others fly near you on fixed channels.
 - **FCC mode** is off at first: four channels (5735, 5770, 5805, 5839 MHz) and 25 mW. Switched on, it offers 5660, 5695, 5878 and 5914 MHz too, and more power. Switch it on only where your rules allow it.
 - **Betaflight OSD** shows by itself when the flight controller sends one (MSP DisplayPort, HD layout).
-- **The row under the picture** shows battery, video rate, delay, VTX status, distance, channel and signal. *SIGNAL LOST* appears there when the link is gone.
+- **The row under the picture** shows battery, bitrate, latency, VTX status, distance, channel and signal. *SIGNAL LOST* appears there when the link is gone.
+
+### Automatic channel
+
+**Switch it on or off:** press the joystick, **Channel**, **Automatic**, press, choose *On* or *Off* with up and down, press again. It is on at first. Choosing a channel by hand switches it off.
+
+- **Before the link** the goggles listen to every allowed channel and begin on the best one: little traffic, and room for the full bitrate.
+- **During the flight** they judge the link about 140 times a second. They leave a channel when more than 20 of 100 blocks of video are lost for a quarter of a second, or more than 10 of 100 for two seconds, and another channel promises to be better. On the ground 3 of 100 over five seconds are enough.
+- **The move:** the goggles tell the VTX inside the running video, and both change at the same moment. In our tests the picture was back after 0.01 to 0.05 seconds. If the VTX did not come along, the goggles go back to it.
+- **They stay** when the signal fades or vanishes without any new disturbance, as behind a tree or a wall. Another channel would not help there, and the VTX could not hear the order.
+- **After moves that did not help** they wait a few seconds before the next one.
+
+Switch it off when others fly near you on fixed channels.
+
+### Automatic bitrate
+
+**Settings**, **Bitrate** sets the most that is asked for. When the signal gets weak, the goggles ask the VTX for less: from 50 to 33 and 16 Mbps in the same channel. They go back up when the signal allows it.
+
+### Power
+
+**Set it:** press the joystick, **Settings**, **Transmit Power**. The VTX gets the new value as soon as you press, without a question. More than 25 mW needs **FCC Mode**; 1000 and 1200 mW also need an unlocked VTX.
+
+Two things change the power by themselves:
+
+- **Standby Mode** (**Settings**, **Standby Mode**, *On* or *Off*) is a feature of the VTX: low power while the aircraft is disarmed, the power you set once it is armed. The row under the picture then says *Standby Mode, low RF power*. *Off* means full power at once, and more heat on the ground.
+- **FCC Mode** *off*: the goggles set the VTX to 25 mW once after linking, never while armed.
+
+Open-avatar does **not** raise or lower the power with the signal's strength. The power you set is the power it flies with.
 
 ## What was achieved so far, and what was tested
 
-**On air**, on a bench at a few metres and at low power, with one pair of Goggles 3 and two Moonlight VTXs. The longest run took about six minutes, the longest at the full rate two. 
+**On air**, on a bench at a few metres and at low power, with one pair of Goggles 3 and two Moonlight VTXs. The longest run took 17 minutes, all of it at the full rate.
 
 | | Result |
 | --- | --- |
 | Link without a VRX | The goggles call the VTX, link with it, and hold the link in both directions |
 | Picture | 1080p60 on the goggles' panel, which stays at 100 Hz, with all four antennas combined |
-| Video rate | up to 46 Mbit/s in the 40 MHz mode on 5695, 5735, 5770, 5839 and 5878 MHz. 5805 MHz was less steady, about 30 Mbit/s on average |
-| Delay, camera to panel | about 34 ms at the full rate, by the goggles' own measurement |
-| Change of channel in the running picture | 5 of 5 changes held the link in 0.7.2, and again in 0.7.4; the picture was back after 0.02 s or less. In 0.7.3 one change went wrong and cost 7 s of picture; 0.7.4 mends that |
-| Automatic change of channel | the picture was back after 0.01 to 0.03 s |
+| Video bitrate | 47 Mbps in the 40 MHz mode on 5839 MHz, up to 46 on 5695, 5735, 5770 and 5878 MHz. 5805 MHz was less steady, about 30 Mbps on average |
+| A long run | 17 minutes at 1080p with 47 Mbps: 99.94 of 100 blocks of video read without a fault, the link never lost. The VTX reached 65 °C |
+| Latency, camera to panel | 32 ms at 1080p, 34 ms at 720p, both at the full rate |
+| Change of channel in the running picture | two runs with five changes each: all ten held the link, and the picture was back after 0.02 s or less. In a run between the two, one change went wrong and cost 7 s of picture; that is mended |
+| Automatic change of channel | the picture was back after 0.01 to 0.05 s |
 | VTX unplugged and plugged in again | *SIGNAL LOST* after 0.6 s; the picture came back at the full rate, 4 s after the VTX was heard again |
 | Binding | a second VTX was bound with its button, and the first one bound again without it |
-| Saved VTXs (0.8.0) | two Moonlights, one after the other, without BIND: each was recognised by itself and showed its picture |
-| A made-up number (0.8.0) | a Moonlight was bound to a number the goggles had made up, and then to another one |
-| Betaflight OSD (0.8.0) | a real flight controller's screen showed on the goggles' panel |
-| A disturbed channel (0.8.0) | with another strong transmitter on or near 5770 MHz and the automatic change of channel off, the picture was **not stable**: 7 to 15 Mbit/s, with glitches and stutter |
-| 100 pictures a second (0.8.1) | 720p for 100 seconds with the automatic change of channel on: 47 Mbit/s, 99 of 100 pictures shown, 34 ms from the camera to the panel. In 0.8.0 only half of them were shown |
+| Saved VTXs | two Moonlights, one after the other, without BIND: each was recognised by itself and showed its picture |
+| A made-up number | a Moonlight was bound to a number the goggles had made up, and then to another one |
+| Betaflight OSD | a real flight controller's screen showed on the goggles' panel |
+| A disturbed channel | with another strong transmitter on or near 5770 MHz and the automatic change of channel off, the picture was **not stable**: 7 to 15 Mbps, with glitches and stutter |
+| 100 pictures a second | 720p for 100 seconds with the automatic change of channel on: 47 Mbps, 99 of 100 pictures shown |
+| Something in the way for a second | tried nine times by muting the goggles' radio for 1.0 s: six times the picture was back at once, three times the VTX dropped the link and the picture was away for 2.5 to 3.5 s |
 | Settings from the goggles | channel, power, picture size, ISO, shutter and saturation were taken by the VTX |
 
 **With the transmitter off**, on the goggles, with recorded or made-up signals: the menu and settings staying responsive at 50 Mbps.
 
 ## Known issues
 
-As of version 0.8.1.
-
 | Issue | What you can do |
 | --- | --- |
-| **Interference can still cost picture.** A disturbance across four channels cost 5 seconds in 0.8.0. 0.8.1 goes to a channel farther away at once, which took 0.3 seconds in a simulation of the same case. On air it has only met a short disturbance so far. | Leave the automatic change of channel on, and keep Wi-Fi routers and other video links away |
-| **After a lost link** the picture needs about 4 seconds to come back once the VTX is heard again. | |
-| **Only two of the four antennas may work after the start**, which means less range. Seen in 3 of about 45 runs with the transmitter off; the cause is not known. | Leave open-avatar and open it again |
-| **Two antennas may stay turned down after strong interference.** Seen once, in 0.8.0. | Leave open-avatar and open it again |
-| **The delay swings between 29 and 38 ms** at 100 pictures a second, once in about 13 seconds, because the panel and the camera do not run at quite the same rate. | |
-| **5805 MHz is less steady** than the other channels at 50 Mbps: about 30 Mbit/s in our tests. | Use another channel |
-| **White balance does nothing.** The Moonlight takes the setting but does not change its picture. | |
-
-**Fixed in 0.8.1**
-
-- At 720p with 100 pictures a second and 50 Mbps, only half of the pictures were shown, and late.
-- *VTX Low Battery* showed up when the VTX was fed by a 5 V supply instead of a battery.
-- The automatic change of channel tried the neighbours of a disturbed channel first, which are often disturbed as well.
+| **Interference can still cost picture.** A disturbance across four channels once cost 5 seconds. Open-avatar now goes to a channel farther away at once, which took 0.3 seconds in a simulation of the same case. On air it has only met short disturbances so far. | Leave the automatic change of channel on, and keep Wi-Fi routers and other video links away |
+| **The link can drop after something was in the way for about a second.** The VTX then sometimes does not hear the goggles any more, although they still see it: three times of nine in our test. The picture is away for 2.5 to 3.5 seconds. | Keep the VTX in sight of the goggles |
+| **Weak signals are given up too early**, which costs range. A correction worked on air in a test and is not built in yet. | |
+| **Only two of the four antennas may work after the start**, which means less range. Seen in 3 of about 45 runs with the transmitter off; the cause is not known. Open-avatar notices it in the first 10 seconds and starts the receiver once more by itself, unless the aircraft is armed. | If the range stays short, leave open-avatar and open it again |
+| **Two antennas may stay turned down after strong interference.** Seen once. | Leave open-avatar and open it again |
+| **The latency swings between 29 and 38 ms** at 100 pictures a second, once in about 13 seconds, because the panel and the camera do not run at quite the same rate. | |
+| **5805 MHz is less steady** than the other channels at 50 Mbps: about 30 Mbps in our tests. | Use another channel |
+| **White balance does nothing.** The Moonlight takes the setting but does not change its picture. We want to do it in the goggles instead. | |
 
 ## What's still untested
 
 - **Flying.** Range, obstacles, movement, interference from other pilots, failsafe.
-- Runs longer than a few minutes, and heat.
+- Runs longer than 17 minutes.
 - 5660 and 5914 MHz, and power levels above 700 mW.
-- The goggles' own recorder during a session.
+- Recording, in the VTX and in the goggles, during a session.
+- Standby Mode's change to full power when the aircraft is armed.
 - Installing this repository through the web app. So far it was always built and pushed from a PC.
 - Any other VTX than the Moonlight, any other goggles, any other firmware.
 
 ## Next steps
 
-1. A steady picture where the air is busy.
-2. Shorten the way back to the picture after a lost link by about two seconds.
-3. Long runs, heat, and the start with only two antennas.
-4. Range and movement, on the ground first.
-5. Other Avatar VTXs, with help from people who own them.
+1. **Onboard recording:** its settings in the goggles' menu, and starting, stopping and using the recordings.
+2. Hold the link through short obstacles, and use weak signals fully.
+3. White balance, done in the goggles.
+4. A steady picture where the air is busy.
+5. Range and movement, on the ground first.
+6. Other Avatar VTXs, with help from people who own them.
 
 Reports help, also of what does not work. Please open an [issue](https://github.com/Rockthecasbahh/open-avatar/issues) with your goggles' firmware, the VTX model, and the session's log (`avatar.log`, called *Avatar* among the logs in the web app). The log contains the numbers of your VTX and goggles; blank them out if you want to keep them private.
 

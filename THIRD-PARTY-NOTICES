@@ -20,3 +20,7 @@ Fonts in assets/ (as bitmaps, made by brand/gen_brand.py):
 - body.tgf, strong.tgf, small.tgf, title.tgf: Quicksand Bold, Copyright 2011 The Quicksand Project Authors, SIL Open Font License 1.1 (assets/Quicksand-OFL.txt)
 - mono.tgf: Atkinson Hyperlegible Mono, Copyright Braille Institute of America, SIL Open Font License 1.1 (assets/Atkinson-OFL.txt), as in tinkerglass
 The OSD's glyphs are not part of this mod: DJI's own, or those chosen in tinkerglass's OSD Fonts.
+
+Example pictures docs/images/flight.jpg and docs/images/menus.jpg (made by test/examples.py):
+- photos, changed and drawn over, under the Pixabay Content License (https://pixabay.com/service/license-summary/): tsvetomit_lazarov_isky (https://pixabay.com/photos/mountain-old-mountain-forest-8012898/), kevintong116 (https://pixabay.com/photos/mountains-peak-valley-summit-209956/), DeniseHenze (https://pixabay.com/photos/clouds-mountains-landscape-nature-7813335/)
+- the OSD's glyphs in flight.jpg: betaflight/betaflight-configurator (GPL-3.0), as in tinkerglass's mod osd_fonts

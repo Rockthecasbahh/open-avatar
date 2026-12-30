@@ -373,7 +373,8 @@ void mlp_gap(ml_pics *m) {
     hole(m);
 }
 void mlp_part(ml_pics *m, int seq, const uint8_t *d, size_t n, const uint16_t (*run)[2], int runs) {
-    if (n > MLP_BLOCK || runs > MLP_RUNS) return;
+    if (n > MLP_BLOCK || runs < 0 || runs > MLP_RUNS) return;
+    for (int r = 0; r < runs; r++) if (run[r][0] > run[r][1] || run[r][1] > n || (r && run[r][0] < run[r - 1][1])) return;     /* (found by a fuzz test) */
     int64_t at = m->top < 0 ? seq : m->top + (int8_t)(uint8_t)(seq - (int)(m->top & 255));
     if (at >= m->next || m->top - at <= MLP_FAR) m->far = 0;
     else if (++m->far == 3) { mlp_gap(m); at = seq; }

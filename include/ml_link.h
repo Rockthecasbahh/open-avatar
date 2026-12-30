@@ -25,6 +25,7 @@ typedef struct {
     int      plain;           /* byte 9 without its two change flags (0x0c), as the VRX sends it from the button on until its next change (pair1) */
     const uint8_t *element;   /* a piece of a command (ml_ctl.h) for the next message, once linked */
     int      element_n;
+    int      quick;           /* called again after a loss: straight to the state wanted, without 02 and 03 in between, as the VRX does after pairing (pair1, 19.24 s) */
 } mll_vrx;
 
 static void mll_init(mll_vrx *v, const uint8_t own[7], const uint8_t settings[3], const uint8_t quality[2]) {
@@ -57,7 +58,7 @@ static void mll_change(mll_vrx *v, int mhz) {
 /* the state byte this machine sends (07 waiting/naming, 02, 03, 04) */
 static int mll_state(const mll_vrx *v) {
     const int32_t k = v->since;
-    const int st = k < MLL_TO_02 ? 0x07 : k < MLL_TO_03 ? 0x02 : k < MLL_TO_04 ? 0x03 : 0x04;
+    const int st = k < MLL_TO_02 ? 0x07 : v->quick && k >= MLL_TO_LINKED ? 0x04 : k < MLL_TO_03 ? 0x02 : k < MLL_TO_04 ? 0x03 : 0x04;
     return st != 0x07 && st > v->top ? v->top : st;
 }
 

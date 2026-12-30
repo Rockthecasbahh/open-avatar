@@ -26,16 +26,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "ar8030_burst.h"
-#include "ar8030_dsp_rx.h"
 #include "ar8030_osd.h"
-#include "ar8030_phy.h"
-#include "ar8030_stream.h"
-#include "ar8030_tx.h"
 #include "fpvos_osd_link.h"
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
-#include "open8030_mac.h"
 #include "s2_loader.h"
 #include "tg_contract.h"
 #include "tg_fpvos_contract.h"
@@ -62,18 +56,6 @@ typedef struct {
     uint32_t submitted;
     int follow; unsigned fps;
 } replay_ctx;
-
-static void on_replay_au(const uint8_t *annexb, size_t len, int is_key, void *vctx) {
-    (void)is_key;
-    replay_ctx *rc = vctx;
-    if (g_stop) return;
-    if (rc->follow) fpvos_video_captured(rc->vout, rc->next_pts, 1000000u + (uint64_t)rc->submitted * 1000000u / rc->fps);
-    if (fpvos_video_submit_au(rc->vout, annexb, len, rc->next_pts) == 0) {
-        rc->submitted++;
-        rc->next_pts += rc->frame_us;
-        usleep(rc->frame_us);
-    }
-}
 
 /* --pictures: an Annex B file picture by picture, over and over for 8 s, each `jitter` ms late at most, as over a radio */
 static void replay_pictures(replay_ctx *rc, const uint8_t *d, size_t n, double jitter) {
@@ -131,6 +113,7 @@ static int cmd_replay(int argc, char **argv) {
         else if (!strncmp(argv[i], "--again=", 8)) again = atoi(argv[i] + 8);
     }
     if (fps < 1) fps = 60;
+    if (!raw_hevc && !pictures) { fprintf(stderr, "fpvos_view: --raw-hevc or --pictures\n"); return 2; }
 
     FILE *f = fopen(path, "rb");
     if (!f) {
@@ -165,7 +148,7 @@ static int cmd_replay(int argc, char **argv) {
     if (follow == 2) fpvos_video_pace(vout);
     if (follow == 1) fprintf(stderr, "fpvos_view: the panel %s\n", fpvos_video_follow(vout, (unsigned)fps) == 0 ? "follows" : "cannot follow");
     fprintf(stderr, "fpvos_view: replaying %s (%ld B, %dx%d @ %d fps, %s)\n",
-            path, fsz, w, h, fps, raw_hevc ? "raw-hevc" : "0x80-records");
+            path, fsz, w, h, fps, pictures ? "picture by picture" : "raw-hevc");
 
     if (pictures) replay_pictures(&rc, data, (size_t)fsz, jitter);
     for (int k = 0; pictures && k < again && !g_stop; k++) {
@@ -184,22 +167,11 @@ static int cmd_replay(int argc, char **argv) {
         replay_pictures(&rc, d2, n2, jitter);
         free(d2);
     }
-    if (pictures) { }
-    else if (raw_hevc) {
-        while (!g_stop) {
-            if (fpvos_video_submit_au(vout, data, (size_t)fsz, rc.next_pts) != 0) break;
-            rc.submitted++;
-            rc.next_pts += rc.frame_us;
-            usleep(rc.frame_us);
-        }
-    } else {
-        ar8030_video_stream vs;
-        ar8030_stream_init(&vs, on_replay_au, NULL, &rc);
-        for (size_t off = 0; off < (size_t)fsz && !g_stop; off += 4096u) {
-            size_t chunk = ((size_t)fsz - off < 4096u) ? ((size_t)fsz - off) : 4096u;
-            ar8030_stream_push(&vs, data + off, chunk);
-        }
-        ar8030_stream_free(&vs);
+    while (raw_hevc && !pictures && !g_stop) {
+        if (fpvos_video_submit_au(vout, data, (size_t)fsz, rc.next_pts) != 0) break;
+        rc.submitted++;
+        rc.next_pts += rc.frame_us;
+        usleep(rc.frame_us);
     }
 
     uint32_t dec = 0, pushed = 0, recl = 0, errs = 0;
@@ -209,74 +181,6 @@ static int cmd_replay(int argc, char **argv) {
 
     fpvos_video_close(vout);
     free(data);
-    return 0;
-}
-
-static int cmd_self_test(void) {
-    static const uint8_t k_expected[24] = {
-        0x58, 0x00, 0xcd, 0xd6, 0x00, 0x00, 0x10, 0x00,
-        0x10, 0x00, 0xa0, 0xfc, 0x21, 0x02, 0x40, 0x00,
-        0x01, 0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00,
-    };
-    open8030_dev_report rep = {
-        .state = 1,
-        .slot = OPEN8030_SLOT_UNASSIGNED,
-        .pairing = 0,
-        .rx_channel = 2,
-        .slot_value = 0,
-        .status_bits = 0x40,
-        .local_id = { 0x01, 0x02, 0x03, 0x04 },
-    };
-    uint8_t buf[64];
-    int n = open8030_encode_dev_packet(0, &rep, 0, NULL, 0, buf, sizeof buf);
-    if (n != (int)sizeof k_expected || memcmp(buf, k_expected, sizeof k_expected) != 0) {
-        fprintf(stderr, "fpvos_view: Open8030 DEV vector mismatch\n");
-        return 1;
-    }
-    open8030_mac_packet pkt;
-    if (open8030_mac_parse(buf, (size_t)n, &pkt) != 0 || pkt.outband_len != 16) {
-        fprintf(stderr, "fpvos_view: Open8030 MAC parse failed\n");
-        return 1;
-    }
-
-    /* Quick WiMAX LDPC encode/decode sanity check */
-    uint8_t info[AR8030_LDPC_K], cw[AR8030_LDPC_N], dec[AR8030_LDPC_N];
-    int16_t llr[AR8030_LDPC_N];
-    for (int i = 0; i < AR8030_LDPC_K; i++) info[i] = (uint8_t)((i * 37 + 11) & 1);
-    ar8030_ldpc_encode_word(info, cw);
-    for (int i = 0; i < AR8030_LDPC_N; i++) llr[i] = cw[i] ? (int16_t)-24 : (int16_t)24;
-    for (int i = 0; i < 20; i++) llr[i * 97] = (int16_t)(-llr[i * 97] / 3);
-    int flips = 0;
-    if (ar8030_ldpc_decode_word(llr, NULL, 0, dec, &flips) != 0 ||
-        memcmp(dec, cw, sizeof cw) != 0 || flips != 20) {
-        fprintf(stderr, "fpvos_view: WiMAX LDPC self-test failed\n");
-        return 1;
-    }
-
-    uint8_t cmd_buf[32], w_arg = 4;
-    if (ar8030_build_air_cmd(1, AR8030_CMD_WIDTH, &w_arg, 1, cmd_buf, sizeof cmd_buf) != 13) {
-        fprintf(stderr, "fpvos_view: air command build failed\n");
-        return 1;
-    }
-
-    /* Quick rhythm tracker + UL DEV frame sanity check */
-    ar8030_rhythm_tracker rt;
-    ar8030_rhythm_init(&rt, 0.0, 0.0, 0.0);
-    for (int k = 0; k < 6; k++) {
-        uint32_t tk = (uint32_t)(0xfffff000u + (uint32_t)llround((double)k * AR8030_TDD_CYCLE_5M_US * AR8030_S2_TICKS_PER_US));
-        if (ar8030_rhythm_observe_u32(&rt, tk) != 1) {
-            fprintf(stderr, "fpvos_view: rhythm tracker observe failed\n");
-            return 1;
-        }
-    }
-    ar8030_ul_slot uls;
-    if (!rt.locked || ar8030_rhythm_next_ul_u32(&rt, rt.last_tick32 + 1000u, 1000u, &uls) != 0) {
-        fprintf(stderr, "fpvos_view: rhythm tracker lock/predict failed\n");
-        return 1;
-    }
-
-    printf("fpvos_view: self-test OK (MAC + WiMAX LDPC + air-cmd + rhythm, DSP image 0x%08x)\n",
-           (unsigned)TG_S2DSP_DSP_IMAGE_BASE);
     return 0;
 }
 
@@ -340,20 +244,6 @@ int fpvos_dsp_image_load(void) {
     return rc;
 }
 
-int fpvos_burst_image_load(int m) {
-    char name[32];
-    size_t bl = 0u, il = 0u;
-    snprintf(name, sizeof name, "fpvos_burst%d.bin", m);
-    ar8030_burst_tables *t = malloc(sizeof *t);
-    uint8_t *b = load_asset_file("fpvos_burst_boot.bin", 0x800u, &bl), *im = load_asset_file(name, (size_t)(TG_S2DSP_DSP_BURST_CELLS_BASE - TG_S2DSP_DSP_BURST_BASE), &il);
-    const int rc = t && b && im && ar8030_burst_tables_make(t, m) == 0 ? s2_bridge_burst_image(b, bl, im, il, t->cells, t->thin) : -1;
-    if (rc != 0) fprintf(stderr, "fpvos_view: could not stage the DSP image's part for wide links\n");
-    free(t);
-    free(b);
-    free(im);
-    return rc;
-}
-
 const char *fpvos_run_root(void) {
     const char *r = getenv("TG_RUN_ROOT");
     return r && *r ? r : TG_PATH_RUN;
@@ -393,30 +283,20 @@ int main(int argc, char **argv) {
 
     const char *cmd = (argc > 1) ? argv[1] : "";
 
-    if (!strcmp(cmd, "self-test")) return cmd_self_test();
-    if (!strcmp(cmd, "session")) return cmd_session(argc, argv);
     if (!strcmp(cmd, "replay")) return cmd_replay(argc, argv);
     if (!strcmp(cmd, "panel-guard")) return panel_out_guard_main(fpvos_video_panel_reset);
     if (!strcmp(cmd, "osd-test")) return cmd_osd_test(argc, argv);
 
-    const int join = !strcmp(cmd, "join"), cal = !strcmp(cmd, "tx-cal"), stock = !strcmp(cmd, "stock"), mlr = !strcmp(cmd, "ml-reply"), mll = !strcmp(cmd, "ml-link");
-    if (join || cal || stock || mlr || mll) {
+    const int stock = !strcmp(cmd, "stock");
+    if (stock || !strcmp(cmd, "ml-link")) {
         const char *why = NULL;
-        const int child = join && argc > 2 && !strcmp(argv[2], "--session"); /* has the session's lock */
-        if (child && !fpvos_radio_claimed()) {
-            fprintf(stderr, "fpvos_view: --session is for the session to start, which has the radio\n");
-            return 1;
-        }
-        if (!child && fpvos_radio_claim(&why) != 0) {
+        if (fpvos_radio_claim(&why) != 0) {
             fprintf(stderr, "fpvos_view: %s\n", why);
             return 1;
         }
-        if (child) fpvos_session_status_on();
-        if (mlr) return cmd_ml_reply(argc, argv);
-        if (mll) return cmd_ml_link(argc, argv);
-        return join ? cmd_join(argc, argv) : cal ? cmd_tx_cal(argc, argv) : fpvos_radio_stock() == 0 ? 0 : 1;
+        return !stock ? cmd_ml_link(argc, argv) : fpvos_radio_stock() == 0 ? 0 : 1;
     }
 
-    fprintf(stderr, "usage: fpvos_view session|replay <file>|tx-cal|ml-reply|ml-link|join|osd-test|stock|self-test\n");
+    fprintf(stderr, "usage: fpvos_view ml-link|stock|replay <file>|osd-test\n");
     return 2;
 }

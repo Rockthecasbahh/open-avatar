@@ -71,6 +71,7 @@ static int receiver(int argc, char **argv) {
             else { hunt = c + 1; hunt_at = t; printf("ml-hunt mhz=%d\n", atoi(hunt)); }
             fflush(stdout);
         }
+        { static int said; int n4 = 0; FILE *f = hunt ? NULL : fopen("/sim/ants", "r"); if (f) { if (fscanf(f, "%d", &n4) == 1 && n4 != said) { said = n4; printf("ml-ants %d of 4\n", n4); fflush(stdout); } fclose(f); } }     /* the capture of four hangs */
         if (!hunt && size != dec && !told) { told = 1; printf("ml-size %d\n", size); fflush(stdout); }     /* a decoder that cannot be opened again */
         if (bind && bind < 6 && t - bind_at > 350) { bind++; bind_at = t; }
         if (t < next) continue;
@@ -310,6 +311,7 @@ int main(int argc, char **argv) {
         conf("fcc=0\nauto_channel=0\nchannel=5839\n"); run_for(2600); check(runs() == 2 && has(SEEN, " auto 0"), "Automatic off: told to the receiver, no start");
         hold_back(1700); check(gone(6000, &st) && WEXITSTATUS(st) == 0, "Back held: ended");
     } else {                                                            /* a receiver that fails; the page's Stop */
+        { FILE *f = fopen("/sim/ants", "w"); fputs("2", f); fclose(f); } check(wait_runs(2, 6000) && has("/sim/session.out", "Two antennas only"), "two of four antennas at the start: the receiver starts again"); run_for(4000); check(runs() == 2, "once, then the picture goes on with two");
         run_for(2600); touch(RUN "/avatar/leave"); check(gone(6000, &st) && WEXITSTATUS(st) == 0, "Stop on the page, or another aircraft: ended");
         touch("/sim/crash"); const int n = runs(); session(); check(gone(15000, &st), "a receiver that keeps stopping: the session gives up after %d tries", runs() - n);
         check(runs() - n == 3 && has("/sim/session.out", "giving up") && strstr(slurp(SEEN), "run stock"), "three, and DJI's radio is put back"); unlink("/sim/crash");

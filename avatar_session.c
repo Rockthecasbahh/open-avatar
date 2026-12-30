@@ -141,6 +141,17 @@ static void hunt_said(int mhz, const char *what);
 static void channel_said(int mhz, const char *what);
 static int g_other_size;            /* the receiver could not open the decoder for a new picture size: it starts again with it */
 
+/* The capture of four antennas now and then hangs from its first or second start on, and only the radio's program loaded anew frees it: then the picture comes with two.
+ * So once a session, and only within 10 s of its first picture and not armed, the receiver starts again */
+static int g_two;                   /* 1: do it, 2: done */
+static void ants_said(int now, int want) {
+    static int64_t first;
+    const int64_t t = mono_ms();
+    if (!first) first = t;
+    if (now >= want || g_two || t - first > 10000 || L.armed > 0) return;
+    g_two = 1;
+    logf_("Two antennas only, %d were asked for: the receiver starts again, once", want); event("Two antennas only: the receiver starts again");
+}
 static void digest(const char *line) {
     const char *p;
     double t;
@@ -148,6 +159,7 @@ static void digest(const char *line) {
     if (sscanf(line, "ml-hunt mhz=%d", &a) == 1) { hunt_said(a - 3, line); return; }
     if (sscanf(line, "ml-channel mhz=%d", &a) == 1) { channel_said(a, line); return; }
     if (sscanf(line, "ml-size %d", &a) == 1) { L.size = a; g_other_size = 1; event("Another picture size: the receiver starts again"); return; }
+    if (sscanf(line, "ml-ants %d of %d", &a, &b) == 2) { ants_said(a, b); return; }
     if (!strncmp(line, "ml-scan ", 8)) {
         double db, low;
         if (sscanf(line, "ml-scan mhz=%d db=%lf low=%lf busy=%d", &a, &db, &low, &b) == 4) {
@@ -636,6 +648,12 @@ static pid_t start(int *rfd, int seconds) {
         snprintf(lose, sizeof lose, "--view-wide-spoil=%d,%d,%d,%d", w5[0], w5[1], w5[2], w5[3]); ARG(lose);
         if (w5[4] > 0) { snprintf(stay, sizeof stay, "--view-stay=%d", w5[4]); ARG(stay); }
     }
+    /* AVATAR_AWAY=FROM,FOR[,FROM,FOR...]: something in the way for so long; with a real VTX we are silent and deaf then. AVATAR_QUICK: the steps on the way back */
+    static char gaps[160], quick[20]; const char *const away = getenv("AVATAR_AWAY"), *const steps = getenv("AVATAR_QUICK");
+    if (away && *away && strlen(away) < sizeof gaps - 13 && strspn(away, "0123456789.,") == strlen(away)) { snprintf(gaps, sizeof gaps, "--view-away=%s", away); ARG(gaps); }
+    static char ears[32]; const char *const kinds = getenv("AVATAR_EAR");                         /* AVATAR_EAR=LETTERS: what we do about each of them if the VTX is deaf then (--view-ear) */
+    if (kinds && *kinds && strlen(kinds) < 13 && strspn(kinds, "0ns") == strlen(kinds)) { snprintf(ears, sizeof ears, "--view-ear=%s", kinds); ARG(ears); }
+    if (steps && steps[0] >= '0' && steps[0] <= '2' && !steps[1]) { snprintf(quick, sizeof quick, "--view-quick=%s", steps); ARG(quick); }
     if (C.fcc) ARG("--fcc");                    /* the receiver itself allows no other channel and power without it */
     if (C.autoch) ARG("--auto-channel");
     ARG("--view-weigh=3"); ARG("--view-pace"); ARG(mhz); ARG(set); ARG("--ctl");
@@ -796,17 +814,62 @@ static int stock(void) {
 
 /* DJI's screen copy (dji_media_server, for its recorder and the phone) uses the 2D engine 53 times a second, the one that enlarges our 720p pictures. Its thread is an ordinary one: put aside
  * by our error correction while the engine is its own, it kept our pictures waiting for up to 99 ms (bench 2026-12-29: 78 of 100 pictures a second seen; with it before the error correction 91,
- * 21 ms at most). So it goes first too while we run, and is put back at the end. The kernel's list of the engine's users takes a second to read: in a thread of its own */
-static struct { pthread_t t; int runs, n; pid_t tid[8]; } g_copy;
+ * 21 ms at most). So it goes first too while we run, and is put back at the end. The kernel's list of the engine's users takes a second to read: in a thread of its own.
+ * DJI's fan likewise: a thread of dji_sys sets it every second by switching it off, setting its speed and switching it on again. Put aside in between, it left the fan off: heard as a short stop, 7,520 -> 6,231
+ * turns a minute (bench 2026-12-29). It works for less than a thousandth of the time */
+static struct { pthread_t t; int runs, n, fan; pid_t pid[9], tid[9]; } g_copy;
+/* Is it (still) a thread of DJI's? The list names every user of the engine */
+static int copy_theirs(int pid, int tid) {
+    char p[64], name[32] = "";
+    snprintf(p, sizeof p, "/proc/%d/task/%d", pid, tid);
+    if (access(p, F_OK) != 0) return 0;
+    snprintf(p, sizeof p, "/proc/%d/comm", pid);
+    FILE *f = fopen(p, "r");
+    if (f) { if (!fgets(name, sizeof name, f)) name[0] = 0; fclose(f); }
+    return !strncmp(name, "dji_media_serve", 15) || !strcmp(name, "dji_sys\n");       /* (the kernel keeps 15 letters) */
+}
+static void first_too(int pid, int tid) {
+    const struct sched_param rt = { .sched_priority = 2 };
+    struct sched_param is;
+    if (g_copy.n == (int)(sizeof g_copy.tid / sizeof g_copy.tid[0])) return;
+    const int how = sched_getscheduler(tid), left = how == SCHED_FIFO && sched_getparam(tid, &is) == 0 && is.sched_priority == 2;     /* left: raised by a session that was killed; DJI's own is ordinary */
+    if (left || (how == SCHED_OTHER && sched_setscheduler(tid, SCHED_FIFO, &rt) == 0)) { g_copy.pid[g_copy.n] = pid; g_copy.tid[g_copy.n++] = tid; }
+}
+/* the thread that sets the fan: of dji_sys, by its name */
+static void fan_first(void) {
+    char p[64], name[32];
+    DIR *all = opendir("/proc");
+    for (struct dirent *e; all && (e = readdir(all));) {
+        const int pid = atoi(e->d_name);
+        if (pid <= 0) continue;
+        snprintf(p, sizeof p, "/proc/%d/comm", pid);
+        FILE *f = fopen(p, "r");
+        const int is = f && fgets(name, sizeof name, f) && !strcmp(name, "dji_sys\n");
+        if (f) fclose(f);
+        if (!is) continue;
+        snprintf(p, sizeof p, "/proc/%d/task", pid);
+        DIR *its = opendir(p);
+        for (struct dirent *t; its && (t = readdir(its));) {
+            const int tid = atoi(t->d_name);
+            if (tid <= 0) continue;
+            snprintf(p, sizeof p, "/proc/%d/task/%d/comm", pid, tid);
+            if (!(f = fopen(p, "r"))) continue;
+            if (fgets(name, sizeof name, f) && !strcmp(name, "scc_gss_master_\n")) { const int n = g_copy.n; first_too(pid, tid); g_copy.fan += g_copy.n - n; }
+            fclose(f);
+        }
+        if (its) closedir(its);
+        break;
+    }
+    if (all) closedir(all);
+}
 static void *copy_first(void *u) {
     char line[512];
+    if (!getenv("AVATAR_FAN_PLAIN")) fan_first();
     FILE *f = fopen("/proc/c2d/status", "r");
     while (f && fgets(line, sizeof line, f))
         for (const char *s = line; (s = strchr(s, '[')); s++) {
             int pid, tid;
-            const struct sched_param rt = { .sched_priority = 2 };
-            if (sscanf(s, "[%d-%d]", &pid, &tid) != 2 || pid == tid || g_copy.n == (int)(sizeof g_copy.tid / sizeof g_copy.tid[0])) continue;
-            if (sched_getscheduler(tid) == SCHED_OTHER && sched_setscheduler(tid, SCHED_FIFO, &rt) == 0) g_copy.tid[g_copy.n++] = tid;
+            if (sscanf(s, "[%d-%d]", &pid, &tid) == 2 && pid != tid && copy_theirs(pid, tid)) first_too(pid, tid);
         }
     if (f) fclose(f);
     return u;
@@ -819,8 +882,8 @@ static void copy_back(void) {
     pthread_join(g_copy.t, NULL);
     int n = 0;
     for (int i = 0; i < g_copy.n; i++)
-        if (sched_getscheduler(g_copy.tid[i]) == SCHED_FIFO && sched_getparam(g_copy.tid[i], &is) == 0 && is.sched_priority == 2) n += sched_setscheduler(g_copy.tid[i], SCHED_OTHER, &none) == 0;
-    logf_("DJI's screen copy went first (%d), back to ordinary (%d)", g_copy.n, n);
+        if (copy_theirs(g_copy.pid[i], g_copy.tid[i]) && sched_getscheduler(g_copy.tid[i]) == SCHED_FIFO && sched_getparam(g_copy.tid[i], &is) == 0 && is.sched_priority == 2) n += sched_setscheduler(g_copy.tid[i], SCHED_OTHER, &none) == 0;
+    logf_("DJI's screen copy (%d) and fan (%d) went first, back to ordinary: %d", g_copy.n - g_copy.fan, g_copy.fan, n);
 }
 
 static int leave_asked(void) {
@@ -1040,6 +1103,7 @@ int main(int argc, char **argv) {
             next_draw = next_logs = 0;
         }
         if (g_other_size && !stop_at) g_restart = 1;
+        if (g_two == 1 && !stop_at) { g_two = 2; g_restart = 1; }
         if (g_restart && !stop_at && child && !asked) {
             logf_("the receiver ends, to start again%s", g_scan == 2 ? " and call the VTX on each channel" : g_scan ? " with a scan" : g_other_size ? " for another picture size" : "");
             event(g_scan ? "Scanning the channels" : "Starting the receiver again");

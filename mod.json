@@ -7,7 +7,7 @@
   "sdk": "^1.0.0",
   "id": "avatar",
   "name": "open-avatar",
-  "version": "0.8.1",
+  "version": "0.8.8",
   "summary": "Unofficial open source video receiver for DJI Goggles 3: Walksnail Avatar (Moonlight) on the goggles' own radio.",
   "description": "Experimental. OPEN AVATAR is one more aircraft in Select Aircraft: choosing it stops DJI's radio, tunes the goggles' own antennas to the Avatar VTX and shows its video. Holding Back, or choosing another aircraft, gives the radio back to DJI's firmware, also after a crash. The joystick pushed up opens a quick bar, pressed the menu, after the Avatar VRX's: channels and scan, binding a new VTX, the VTX's camera, power and recording, and the mod's own settings. Built on fpvOS's mod for the Goggles 3 (Benedikt Kleiner and contributors). Goggles 3 with firmware 01.00.1600 only.",
   "authors": [
@@ -28,7 +28,8 @@
   "maturity": "alpha",
   "default": false,
   "images": [
-    "docs/images/screens.png"
+    "docs/images/flight.jpg",
+    "docs/images/menus.jpg"
   ],
   "requires": {
     "core.menu": "^1.0.0",
@@ -95,28 +96,16 @@
         ],
         "src": [
           "service/fpvos_view.c",
-          "service/open8030_mac.c",
-          "service/open8030_dev.c",
           "service/ar8030_ldpc.c",
-          "service/ar8030_stream.c",
-          "service/ar8030_osd.c",
-          "service/ar8030_dsp_rx.c",
-          "service/ar8030_burst.c",
-          "service/ar8030_rx_wide.c",
           "service/ar8030_tx.c",
-          "service/fpvos_rx.c",
           "service/s2_loader.c",
           "service/video_out.c",
           "service/fpvos_enlarge.c",
           "service/panel_out.c",
-          "service/fpvos_reply.c",
-          "service/fpvos_cmd_txcal.c",
-          "service/fpvos_cmd_mlreply.c",
           "service/fpvos_cmd_mllink.c",
           "service/ml_read.c",
           "service/ml_bank_host.c",
           "service/ml_wide_host.c",
-          "service/fpvos_join.c",
           "service/fpvos_session.c",
           "service/fpvos_osd_link.c",
           "service/ml_pics.c"

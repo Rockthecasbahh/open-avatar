@@ -101,7 +101,7 @@ static int cfg_at(const av_config *c, int k) {
 enum { P_CHANNEL, P_SETTINGS, P_CAMERA, P_DISPLAY, P_RECORD, P_DEVICE, P_LOG, P_INFO, P_HELP, P_BIND, P_COUNT };
 enum { K_NONE, K_PAGE, K_SET, K_CFG, K_CH, K_SCAN, K_BIND, K_RESET, K_MODE };
 enum { WHY_GOGGLES, WHY_RACE, WHY_RECRES };          /* why a greyed one is */
-enum { ASK_NONE, ASK_CHANNEL, ASK_SCAN, ASK_BIND, ASK_RESET, ASK_POWER, ASK_FCC };
+enum { ASK_NONE, ASK_CHANNEL, ASK_SCAN, ASK_BIND, ASK_RESET, ASK_FCC };
 typedef struct { const char *name; int kind, arg; } cell;
 typedef struct { int n; cell c[4]; } line;
 static const struct { const char *title; int up, rows; line r[5]; } PAGE[P_COUNT] = {
@@ -691,7 +691,6 @@ static void answer(av_menu *m, const av_host *h, const av_live *l, int64_t now) 
         note(m, "Settings reset", GREEN, now + 3000);
         break;
     case ASK_FCC: h->config(CFG[C_FCC].key, "true", 1); note(m, "FCC on: 8 channels, up to 1200 mW", GREEN, now + 5000); break;
-    case ASK_POWER: { const cell *k = cell_at(m); if (k) apply(m, h, l, k, arg, now); break; }
     default: break;
     }
 }
@@ -746,7 +745,6 @@ static int menu_key(av_menu *m, const av_host *h, const av_live *l, const av_con
         else if (key == TG_UI_OK) {
             m->edit = 0;
             if (k->kind == K_CFG && k->arg == C_FCC && m->pick && !c->fcc) { if (!flying(m, l, now)) ask(m, ASK_FCC, 0); }
-            else if (k->kind == K_SET && k->arg == AVS_POWER && l->fcc && SET[k->arg].o[m->pick].v > 19) ask(m, ASK_POWER, m->pick);   /* it gets hot, and may be more than is allowed */
             else apply(m, h, l, k, m->pick, now);
         }
         return 0;
@@ -1061,7 +1059,6 @@ static void ask_draw(av_menu *m, tg_ui *ui, uint32_t *px, const av_live *l) {
     case ASK_SCAN: snprintf(title, sizeof title, "Look how busy the channels are?"); snprintf(a, sizeof a, "The picture stops for some 10 seconds."); ok = "Scan"; break;
     case ASK_BIND: snprintf(title, sizeof title, "Bind a VTX?"); snprintf(a, sizeof a, "The picture stops. Then press the button on the VTX."); snprintf(b, sizeof b, "Only one VTX nearby may be in bind mode."); ok = "Bind"; break;
     case ASK_RESET: snprintf(title, sizeof title, "Reset this mod's settings?"); snprintf(a, sizeof a, "Channel, bound VTX and the VTX's own settings stay."); ok = "Reset"; break;
-    case ASK_POWER: snprintf(title, sizeof title, "Transmit power %s?", SET[AVS_POWER].o[m->ask_arg].s); snprintf(a, sizeof a, "The VTX gets hot: only with air flow."); snprintf(b, sizeof b, "%s", SET[AVS_POWER].o[m->ask_arg].v > 24 ? "The VTX must be unlocked for it." : "Your country's limit may be lower."); ok = "Set"; break;
     case ASK_FCC: snprintf(title, sizeof title, "Turn FCC mode on?"); snprintf(a, sizeof a, "8 channels and up to 1200 mW. Not allowed in Europe and"); snprintf(b, sizeof b, "many other places: turn it off before you travel."); ok = "Turn on"; break;
     default: break;
     }

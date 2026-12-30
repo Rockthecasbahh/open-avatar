@@ -26,6 +26,7 @@ sudo TINKERGLASS=/path/to/tinkerglass bash test/session_sim.sh   # whole session
 ```
 
 - `run.sh` needs a C compiler, and Python 3 with numpy and scipy for the beacon's check. The menu's screens are written to `build/test/screens`; `test/screens.py` makes a picture of them.
+- The two example pictures in the README are drawn by `test/examples.c` and laid over photos by `test/examples.py`, which needs Pillow. The three photos themselves are not in the repository; [THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES) says where they are from.
 - `session_sim.sh` builds the real session program, and runs it against a pretended receiver, DJI interface and joystick. Each part has a chroot of its own below `/tmp`. The programs are linked statically.
 
 ## What is in `assets/`, and where it comes from
@@ -53,4 +54,4 @@ It needs Linux, a C compiler, numpy and scipy.
 
 ## Releases
 
-Raise `version` in `mod.json`, then push a tag with the same number: `v0.8.0` for `0.8.0`. The workflow in `.github/workflows/ci.yml` tests, builds and publishes `tinkerglass-mod.zip`. tinkerglass finds the repository by its topic `tinkerglass-mod`.
+Raise `version` in `mod.json`, then push a tag with the same number: `v1.2.3` for `1.2.3`. The workflow in `.github/workflows/ci.yml` tests, builds and publishes `tinkerglass-mod.zip`. tinkerglass finds the repository by its topic `tinkerglass-mod`.

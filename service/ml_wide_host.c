@@ -108,9 +108,11 @@ unsigned mlwh_noise(const uint32_t *x, int mod) {
         sum = vabaq_u16(sum, vshlq_n_u16(vabdq_u16(vandq_u16(vshlq_u16(vreinterpretq_u16_u32(vld1q_u32(x + i)), in), five), mid), 4), c);
     return vaddlvq_u16(sum) * 16u / (2u * MLWH_PIECE);
 }
-/* From where a piece counts half and from where nothing (tried with packets of other senders over recorded banks). The measure folds back: from a noise of half a distance on it
- * hardly grows until the values leave the grid, so a middling packet is not told from a weak signal; there a half is right for both */
-static const uint16_t k_less[4][2] = { { 0 }, { 1100, 1600 }, { 540, 830 }, { 280, 440 } };
+/* From where a piece counts half and from where nothing (tried with packets of other senders laid over recorded banks). The measure folds back: from a noise of half a distance on it
+ * hardly grows until the values leave the grid, so a middling packet is not told from a weak signal; there a half is right for both.
+ * QPSK and 16-QAM go without the half step, 64-QAM's begins later (280 until 0.8.4): a weak signal without any packet was read 2 to 3 dB worse with it. Not later than 360: at a strong packet the DSP's own
+ * measure of the noise has the values so small that this one stops at 432 */
+static const uint16_t k_less[4][2] = { { 0 }, { 1600, 1600 }, { 830, 830 }, { 360, 440 } };
 int mlwh_weigh(uint32_t *row, int mod) {
     const uint16_t *k = k_less[mod / 2];
     int less = 0;

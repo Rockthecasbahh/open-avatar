@@ -350,10 +350,10 @@ static int go_first(pid_t t) {
     return getenv("FPVOS_FIRST_OFF") ? -1 : sched_setscheduler(t, SCHED_FIFO, &rt);     /* bench */
 }
 void fpvos_video_first(void) { (void)go_first((pid_t)syscall(SYS_gettid)); }
-static void decoder_first(void) {
+static int decoder_look(void) {
     static const char *const names[] = { "vdec_mc_listene", "vdec_decode_loo", "vdec_output_loo", "disp_frame_recy" };
     DIR *d = opendir("/proc/self/task");
-    if (!d) return;
+    if (!d) return 0;
     int n = 0;
     for (struct dirent *e; (e = readdir(d));) {
         char path[64], name[32] = "";
@@ -367,7 +367,15 @@ static void decoder_first(void) {
         for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) if (!strcmp(name, names[i])) n += go_first((pid_t)tid) == 0;
     }
     closedir(d);
-    fprintf(stderr, "video_out: %d of the decoder's threads go first\n", n);
+    return n;
+}
+/* A thread gives itself its name only when it gets its first turn: looked at once, one of the four was missing now and then (2 starts of 7 on the bench, 2026-12-30), and the pictures of that whole session then
+ * were 40 to 60 ms in the decoder in place of 2.3 */
+static void decoder_first(void) {
+    int n = 0, looks = 0;
+    while (looks < 60 && (looks++, n = decoder_look()) < 4 && !getenv("FPVOS_FIRST_OFF")) usleep(5000);
+    fprintf(stderr, "video_out: %d of the decoder's threads go first%s", n, looks > 1 ? "" : "\n");
+    if (looks > 1) fprintf(stderr, " (looked %d times)\n", looks);
 }
 
 static void *return_worker(void *arg) {

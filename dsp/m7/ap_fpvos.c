@@ -1322,8 +1322,10 @@ static uint32_t g_ml_dm_q[8], g_ml_dm_n;
 static uint32_t g_ml_margin;                /* OP_ML 0x88 */
 static uint32_t g_ml_gain_req;              /* OP_ML 0x89 */
 #define ML_HELD 42u                        /* 0.3 s */
+static uint32_t g_ml_nobody;                /* bit 1 (bench): no cycle counts as the VTX's; with bit 0: 128 do, 128 do not, over and over */
 static uint32_t g_ml_force;                 /* OP_ML 0x8E bit 0 (bench): every cycle is worked through, a VTX or not: its load without one */
 static uint32_t g_ml_bank_bb;               /* OP_ML 0x8E bits 8-19 (bench): a bank job takes at least so many us (noise is given up early, a real bank is not) */
+static int32_t  g_ml_later, g_ml_latered;   /* OP_ML 0x93: our calls so many samples later; done, the windows still to follow */
 static uint32_t g_ml_pkts;                  /* OP_ML 0x8E bits 4-7: orders taken a turn of the main loop while decoding (0: 1) */
 static uint32_t g_ml_pairs_req;             /* OP_ML 0x8D: pairs of words a bank: 8 QPSK, 16 16-QAM, else 24 (64-QAM); from the next cycle on (ml_rate()) */
 static uint32_t g_ml_pairs_n, g_ml_cells_at, g_ml_desc;   /* the rate decoded now, its cells, and the rate whose places the DSP has (0: its image's own) */
@@ -1701,7 +1703,7 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
                 g_ml_weigh = h.a1 >> 2 & 7u;
                 g_ml_fine = h.a1 >> 5 & 1u;
             } else if (h.a0 == 0x8eu) {
-                g_ml_force = h.a1 & 1u;
+                g_ml_force = h.a1 & 1u; g_ml_nobody = h.a1 >> 1 & 1u;
                 g_copy_slow = h.a1 >> 2 & 1u;
                 g_ml_bank_bb = (h.a1 >> 8 & 0xfffu) * 123u;
                 g_ml_pkts = h.a1 >> 4 & 15u;
@@ -1711,6 +1713,8 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
                 g_ml_wide_req = h.a1 & 3u;
             } else if (h.a0 == 0x92u) {             /* another channel within the stream: a1 = nf | the first beacon that belongs there (its number's low half) << 16 */
                 if (is_valid_nf(h.a1 & 0xffffu) && !g_hop_seq) { g_hop = h.a1 & 0xffffu; g_hop_after = h.a1 >> 16; }
+            } else if (h.a0 == 0x93u) {             /* our calls a1 samples of 44.8 MS/s later from the next one on (mlx_retime()) */
+                if (!g_ml_later) g_ml_later = (int32_t)h.a1 > 400 ? 400 : (int32_t)h.a1 < -400 ? -400 : (int32_t)h.a1;
             } else if (h.a0 == 0x8du) {
                 g_ml_pairs_req = h.a1 == 8u || h.a1 == 16u ? h.a1 : 24u;
             } else if (h.a0 == 0x8cu) {
@@ -3364,7 +3368,7 @@ static void ml_done(uint32_t kind, uint32_t took) {
         g_ml.p0 = p;
         /* Somebody else's packets in the quiet rows hide a burst that can be read all the same: live 8 % of all bursts were left out that way (2026-12-29). So once the VTX is there
          * its place is read on for ML_HELD cycles after it last stood out; without it the host finds nothing right, and what follows it (place, carrier) stays as it is */
-        g_ml.there = g_ml.quiet && (g_ml_force || p / 4u > g_b.quiet_p);
+        g_ml.there = g_ml.quiet && !(g_ml_nobody && (!g_ml_force || (g_ml.cycles >> 7 & 1u))) && (g_ml_force || p / 4u > g_b.quiet_p);
         if (g_ml.there) g_ml.held = ML_HELD;
         else if (g_ml.held && p / 2u <= g_b.quiet_p) g_ml.held--;
         g_ml.go = g_ml.there || (g_ml.quiet && g_ml.held);
@@ -3808,6 +3812,16 @@ static void mlx_job(uint32_t r, uint32_t flags) {
     g_ml.job_pair = flags & 4u;
     burst_job(BURST_WINDOWS, 2u, burst_ring(g_ml.at[r]), r | (flags | 2u) << 8, IQ_RING_BASE + burst_bytes(), burst_bytes());
 }
+/* A slot of nothing but its header. With the VTX there 13 slots a cycle tell the host which of our calls went out and which place is free; without it only the one at the cycle's end did,
+ * and the host handed over too late: every third call was left out, just when the VTX was to hear us (live 2026-12-29) */
+static uint32_t mlx_head(uint32_t mark, uint32_t bytes);
+static void mlx_word(void) {
+    if (g_mlx.open || g_mlx.due || g_mlx.taken != g_mlx.made || g_mlx.taken - g_mlx.sent >= MLX_BUFS - 1u) return;
+    g_mlx.taken++;
+    (void)mlx_head(14u, 0u);
+    cm7_dsb();
+    g_mlx.made++;
+}
 /* The job that is done, and the next one. 1: the cycle's rows are through. Never waits */
 static uint32_t mlx_row(void) {
     if (g_b.job) {
@@ -3877,6 +3891,7 @@ static uint32_t mlx_row(void) {
         g_mlx.look = r;
         if (!g_ml.go) {                          /* nobody there: only what the numbers need */
             if ((r & 7u) == 5u) ml_peek(r, x);
+            if (r % 24u == 14u) mlx_word();
             continue;
         }
         mlx_job(r, 0u);
@@ -3938,6 +3953,20 @@ static uint32_t mlx_step(void) {
 static uint32_t mlx_behind(void) {
     return g_ml.go && g_ml.row > ML_FIRST && g_ml.row < MLX_ROWS && burst_from(burst_now(), ml_x(g_ml.row)) > (int32_t)(ML_FFT + g_b.ring / 3u);
 }
+/* OP_ML 0x93: our calls and with them the cycle later or earlier, while the VTX stays where it is: its rows are looked for as much earlier against the new cycle. The schedule is moved while the
+ * next call is far off (the L1 core arms it 1 ms before at the most), the cycle's own clock at its end */
+static uint32_t mlx_moved(uint32_t tick, int32_t samples) {
+    const int32_t d = samples * 96 / 35;        /* 122.88 / 44.8 */
+    return (tick + FPVOS_SCHED_WRAP + (uint32_t)d) % FPVOS_SCHED_WRAP;
+}
+static void mlx_retime(void) {
+    if (!g_ml_later || g_ml_latered) return;
+    const uint32_t next = SCHED->next_tx, left = fpvos_sched_sub(next, bb_now());
+    if (left < 3u * 122880u || left > 6u * 122880u || SCHED->anchor_gen != SCHED->cur_gen) return;
+    sched_anchor(mlx_moved(next, g_ml_later), fpvos_sched_anchor_word(SCHED->next_frac & 0xffu, SCHED->period_q8));
+    g_ml_latered = g_ml_later;
+    g_ml_later = 0;
+}
 /* The cycle's numbers in a slot of their own, then the next cycle */
 static void mlx_end(void) {
     if (g_mlx.taken - g_mlx.sent < MLX_BUFS) {
@@ -3974,6 +4003,11 @@ static void mlx_end(void) {
     g_mlx.pairs = 0u;
     g_ml.cycles++;
     g_ml.worst = 0u;
+    if (g_ml_latered) {
+        g_ml.tx = mlx_moved(g_ml.tx, g_ml_latered);
+        g_ml.place -= g_ml_latered;
+        g_ml_latered = 0;
+    }
     fpvos_sched_advance(&g_ml.tx, &g_ml.frac, g_ml.period_q8);
     ml_snap();
     ml_cycle();
@@ -3985,6 +4019,7 @@ static void mlx_end(void) {
 }
 /* The main loop's turn. 0, or why the stream has to end */
 static uint32_t mlx_turn(void) {
+    mlx_retime();
     const uint32_t end = mlx_step();
     if (end == 2u) return 5u;
     if (end) mlx_end();
@@ -4531,6 +4566,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
         if (g_ml.on) ml_off(dump);
         g_ml_want = g_ml_tries = g_ml_fails = g_ml_why = g_ml_wide_req = 0u;
         g_hop = 0u;
+        g_ml_later = g_ml_latered = 0;
         g_ml_shift = 0;                 /* what was found by looking for the rows at one width is not for the other */
         l1c[0u] = 0u;
         cm7_dsb();

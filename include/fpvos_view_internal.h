@@ -19,12 +19,8 @@ uint8_t *fpvos_load_ap_image(size_t *out_len);
 uint8_t *fpvos_load_l1c_image(size_t *out_len);
 /* Stage our own DSP image after the tune; the ring stream starts it once the search is held. 0 = staged. */
 int fpvos_dsp_image_load(void);
-int cmd_ml_reply(int argc, char **argv);   /* fpvos_cmd_mlreply.c */
 int cmd_ml_link(int argc, char **argv);    /* fpvos_cmd_mllink.c */
-int fpvos_burst_image_load(int m); /* its other part, for wide links: 5 m MHz (m = 4 for 40 too) */
 
-int cmd_tx_cal(int argc, char **argv);    /* service/fpvos_cmd_txcal.c */
-int cmd_join(int argc, char **argv);      /* service/fpvos_join.c */
 const char *fpvos_run_root(void);         /* tinkerglass's run directory */
 
 #endif

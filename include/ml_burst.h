@@ -59,22 +59,43 @@ static void mlb_ifft(const mlb_tables *t, float *restrict re, float *restrict im
         const float *restrict wr = t->wr + h, *restrict wi = t->wi + h;
         for (int i = 0; i < MLB_FFT; i += 2 * h) {
             float *restrict ar = re + i, *restrict ai = im + i, *restrict br = re + i + h, *restrict bi = im + i + h;
-            for (int k = 0; k < h; k++) {
+            int k = 0;
+#ifdef __aarch64__
+            for (; k < h; k += 4) {
+                const float32x4_t w_r = vld1q_f32(wr + k), w_i = vld1q_f32(wi + k);
+                const float32x4_t a_r = vld1q_f32(ar + k), a_i = vld1q_f32(ai + k);
+                const float32x4_t b_r = vld1q_f32(br + k), b_i = vld1q_f32(bi + k);
+                const float32x4_t u_r = vfmsq_f32(vmulq_f32(b_r, w_r), b_i, w_i);
+                const float32x4_t u_i = vfmaq_f32(vmulq_f32(b_r, w_i), b_i, w_r);
+                vst1q_f32(br + k, vsubq_f32(a_r, u_r));
+                vst1q_f32(bi + k, vsubq_f32(a_i, u_i));
+                vst1q_f32(ar + k, vaddq_f32(a_r, u_r));
+                vst1q_f32(ai + k, vaddq_f32(a_i, u_i));
+            }
+#else
+            for (; k < h; k++) {
                 const float ur = br[k] * wr[k] - bi[k] * wi[k], ui = br[k] * wi[k] + bi[k] * wr[k];
                 br[k] = ar[k] - ur; bi[k] = ai[k] - ui; ar[k] += ur; ai[k] += ui;
             }
+#endif
         }
     }
-    for (int i = 0; i < MLB_FFT; i++) { re[i] *= 1.0f / MLB_FFT; im[i] *= 1.0f / MLB_FFT; }
 }
 
 /* the tone bits [symbol][tone] of a message (36 bytes; only the first 288 bits count) */
 static void mlb_bits(const mlb_tables *t, const uint8_t msg[36], int linked, uint8_t bits[MLB_BITS]) {
-    uint8_t acc[MLB_ROW];
+    uint8_t acc[MLB_ROW] __attribute__((aligned(16)));
     memset(acc, 0, sizeof acc);
     for (int j = 0; j < 288; j++)
-        if (msg[j / 8] & (0x80 >> j % 8))
-            for (int i = 0; i < MLB_ROW; i++) acc[i] ^= t->m[linked][j][i];
+        if (msg[j / 8] & (0x80 >> j % 8)) {
+            const uint8_t *row = t->m[linked][j];
+#ifdef __aarch64__
+            for (int i = 0; i < 320; i += 16) vst1q_u8(acc + i, veorq_u8(vld1q_u8(acc + i), vld1q_u8(row + i)));
+            for (int i = 320; i < MLB_ROW; i++) acc[i] ^= row[i];
+#else
+            for (int i = 0; i < MLB_ROW; i++) acc[i] ^= row[i];
+#endif
+        }
     for (int i = 0; i < MLB_BITS; i++) bits[i] = t->c0[linked][i] ^ (uint8_t)((acc[i / 8] >> (7 - i % 8)) & 1);
 }
 
@@ -98,9 +119,10 @@ static void mlb_build(const mlb_tables *t, const uint8_t msg[36], int linked, ml
         }
         mlb_ifft(t, re, im);
         mlb_cf *a = o + MLB_CP, *b = a + MLB_FFT + MLB_CP;
+        const float half_scale = 0.5f / MLB_FFT;
         int n = 0;
 #ifdef __aarch64__
-        const float32x4_t half = vdupq_n_f32(0.5f);
+        const float32x4_t half = vdupq_n_f32(half_scale);
 #define MLB_ROUND(v) ({ const float32x4_t v_ = vrev64q_f32(v); vextq_f32(v_, v_, 2); })
         for (n = 4; n < MLB_FFT; n += 4) {                            /* (the first four by themselves: theirs go round) */
             const float32x4_t r = vld1q_f32(re + n), q = vld1q_f32(im + n), rb = MLB_ROUND(vld1q_f32(re + MLB_FFT - n - 3)), qb = MLB_ROUND(vld1q_f32(im + MLB_FFT - n - 3));
@@ -113,8 +135,8 @@ static void mlb_build(const mlb_tables *t, const uint8_t msg[36], int linked, ml
         for (; n < MLB_FFT; n++) {
 #endif
             const int m = (MLB_FFT - n) & (MLB_FFT - 1);
-            a[n].re = 0.5f * (re[n] + re[m]); a[n].im = 0.5f * (im[n] - im[m]);
-            b[n].re = 0.5f * (im[n] + im[m]); b[n].im = 0.5f * (re[m] - re[n]);
+            a[n].re = half_scale * (re[n] + re[m]); a[n].im = half_scale * (im[n] - im[m]);
+            b[n].re = half_scale * (im[n] + im[m]); b[n].im = half_scale * (re[m] - re[n]);
         }
         memcpy(o, a + MLB_FFT - MLB_CP, MLB_CP * sizeof *a);
         memcpy(b - MLB_CP, b + MLB_FFT - MLB_CP, MLB_CP * sizeof *b);
@@ -125,7 +147,19 @@ static void mlb_build(const mlb_tables *t, const uint8_t msg[36], int linked, ml
 /* That burst turned by the carrier, at this mean size, as the radio takes it. (co, si: cosine and sine of the carrier) */
 static void mlb_send(const mlb_cf w[MLB_LEN], const float *restrict co, const float *restrict si, double rms, int16_t (*restrict o)[2]) {
     float pw = 0;
+#ifdef __aarch64__
+    float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
+    for (int i = 0; i < MLB_LEN; i += 8) {
+        const float32x4x2_t a = vld2q_f32(&w[i].re), b = vld2q_f32(&w[i + 4].re);
+        acc0 = vfmaq_f32(acc0, a.val[0], a.val[0]);
+        acc0 = vfmaq_f32(acc0, a.val[1], a.val[1]);
+        acc1 = vfmaq_f32(acc1, b.val[0], b.val[0]);
+        acc1 = vfmaq_f32(acc1, b.val[1], b.val[1]);
+    }
+    pw = vaddvq_f32(vaddq_f32(acc0, acc1));
+#else
     for (int i = 0; i < MLB_LEN; i += 16) { float p = 0; for (int k = 0; k < 16; k++) p += w[i + k].re * w[i + k].re + w[i + k].im * w[i + k].im; pw += p; }
+#endif
     const float scale = (float)(rms / sqrt((double)pw / MLB_LEN));
     int i = 0;
 #ifdef __aarch64__
