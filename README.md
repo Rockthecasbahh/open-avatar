@@ -25,7 +25,7 @@ You pick **OPEN AVATAR** in the goggles' Select Aircraft menu, like any other ai
 
 ![An example of the view in the goggles: a valley with Betaflight's OSD, and under it open-avatar's row with battery, bitrate, latency, VTX status, distance, channel and signal](docs/images/flight.jpg)
 
-*An example, not a recording: a photo stands in for the camera. The row at the bottom is drawn by open-avatar's own code, with the bitrate and latency we measured; the Betaflight OSD above it and all other values are made up. Photo: tsvetomit_lazarov_isky on Pixabay.*
+
 
 **What you need**
 
@@ -116,7 +116,6 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 
 ![Four example screens: the quick bar, the channel page with the Automatic switch and the BIND button, the settings, and the camera settings](docs/images/menus.jpg)
 
-*Example screens over photos: quick bar, channels, settings, camera. Photos: kevintong116 and DeniseHenze on Pixabay.*
 
 - **Mode.** *Standard* is 1080p at 60 pictures a second and asks for up to 50 Mbps in a 40 MHz wide channel. *High Frame Rate* is 720p at 100 pictures a second and asks for up to 24 Mbps; **Bitrate** in the settings raises that to 50. With a weak signal the rate goes down by itself.
 - **FCC mode** is off at first: four channels (5735, 5770, 5805, 5839 MHz) and 25 mW. Switched on, it offers 5660, 5695, 5878 and 5914 MHz too, and more power. Switch it on only where your rules allow it.
