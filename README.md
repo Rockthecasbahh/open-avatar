@@ -14,14 +14,12 @@ Unofficial open source video receiver for DJI Goggles 3.
 > [!WARNING]
 > **This is an alpha build. Use it at your own risk.**
 >
-> - It has only been tried on a bench, with one pair of goggles and two VTXs of the same model. **It has never been flown.** Do not trust your aircraft, or anyone's safety, to it.
-> - It replaces the program in the goggles' radio chip while it runs, and **it transmits on 5.8 GHz**. You are responsible for using only channels and power levels that are legal where you are.
-> - VTXs get hot on the bench. Keep air moving over yours.
+> - It has only been tried on a bench, with one pair of goggles and two moonlight VTXs. **It has never been flown.** 
 > - There is no warranty of any kind. See the [license](LICENSE).
 
 ## What's Open-avatar
 
-Open-avatar is an unofficial open source video receiver for DJI Goggles 3. It is a mod for [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) that lets the goggles receive a **Walksnail Avatar Moonlight VTX with their own radio and antennas**: no Walksnail VRX, no module, no cable.
+Open-avatar is an unofficial open source video receiver for DJI Goggles 3. It is a mod for [tinkerglass](https://github.com/tinkerglass-org/tinkerglass) that lets the goggles receive a **Walksnail Avatar VTX with their own radio and antennas**: no Walksnail VRX, no module, no cable.
 
 You pick **OPEN AVATAR** in the goggles' Select Aircraft menu, like any other aircraft. The mod stops DJI's radio, links with your VTX, shows its picture, and talks back to it, so channel, power and camera settings can be changed from the goggles. When you leave, DJI's radio comes back.
 
@@ -34,19 +32,14 @@ You pick **OPEN AVATAR** in the goggles' Select Aircraft menu, like any other ai
 | | |
 | --- | --- |
 | Goggles | DJI Goggles 3 with firmware `01.00.1600`. No other goggles and no other firmware. |
-| VTX | Walksnail Avatar Moonlight |
+| VTX | Walksnail Avatar VTX |
 | Computer | a browser with WebUSB (Chrome, Edge and similar) and a USB cable |
 
 ## How to install it
 
 Nothing is written to DJI's system partition. tinkerglass lives beside DJI's software and falls back to the stock menu when something fails.
 
-> [!IMPORTANT]
-> **The official web app cannot install open-avatar yet.** Open-avatar needs a tinkerglass newer than 0.4.0 (its display core from 1.2.0 on), and 0.4.0 is what the web app installs as of December 2026. The version is at the bottom of the web app's page. The [release](https://github.com/Rockthecasbahh/open-avatar/releases) of open-avatar is out, but it needs that newer version. Until then, [build it](#build-it-without-the-web-app).
-
 ### With the official tinkerglass web app
-
-Once tinkerglass is new enough:
 
 1. Switch the goggles on and connect them to the computer over USB.
    On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once: install it with [Zadig](https://zadig.akeo.ie).
@@ -114,7 +107,7 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 
 ## What was achieved so far, and what was tested
 
-**On air**, on a bench at a few metres and at low power, with one pair of Goggles 3 and two Moonlight VTXs. The longest run took about six minutes, the longest at the full rate two. The versions were 0.3 to 0.8.1.
+**On air**, on a bench at a few metres and at low power, with one pair of Goggles 3 and two Moonlight VTXs. The longest run took about six minutes, the longest at the full rate two. 
 
 | | Result |
 | --- | --- |
@@ -135,15 +128,12 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 
 **With the transmitter off**, on the goggles, with recorded or made-up signals: the menu and settings staying responsive at 50 Mbps.
 
-**On a PC**: 192 checks of the menu and 99 of whole sessions with a pretended receiver, all right in 0.8.1.
-
 ## Known issues
 
 As of version 0.8.1.
 
 | Issue | What you can do |
 | --- | --- |
-| **The official web app cannot install open-avatar yet.** It installs tinkerglass 0.4.0, and open-avatar needs a newer one. | [Build it](#build-it-without-the-web-app) |
 | **Interference can still cost picture.** A disturbance across four channels cost 5 seconds in 0.8.0. 0.8.1 goes to a channel farther away at once, which took 0.3 seconds in a simulation of the same case. On air it has only met a short disturbance so far. | Leave the automatic change of channel on, and keep Wi-Fi routers and other video links away |
 | **After a lost link** the picture needs about 4 seconds to come back once the VTX is heard again. | |
 | **Only two of the four antennas may work after the start**, which means less range. Seen in 3 of about 45 runs with the transmitter off; the cause is not known. | Leave open-avatar and open it again |
@@ -151,7 +141,6 @@ As of version 0.8.1.
 | **The delay swings between 29 and 38 ms** at 100 pictures a second, once in about 13 seconds, because the panel and the camera do not run at quite the same rate. | |
 | **5805 MHz is less steady** than the other channels at 50 Mbps: about 30 Mbit/s in our tests. | Use another channel |
 | **White balance does nothing.** The Moonlight takes the setting but does not change its picture. | |
-| **Race mode** is in the menu, but the Moonlight does not have it. | |
 
 **Fixed in 0.8.1**
 
