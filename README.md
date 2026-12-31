@@ -56,11 +56,19 @@ Nothing is written to DJI's system partition. tinkerglass lives beside DJI's sof
 
 ### With tinkerglass's web app
 
-Use the **development site, [dev.tinkerglass.org/app](https://dev.tinkerglass.org/app/)**. The normal site, tinkerglass.org/app, looks almost the same and has a Developer mode too, but it cannot install mods from outside. On the right site, a bar at the top says *Development build*.
+There are two tinkerglass sites that look almost the same. You need the **development site**:
+
+| | [dev.tinkerglass.org/app](https://dev.tinkerglass.org/app/) | tinkerglass.org/app |
+| --- | --- | --- |
+| How to tell | a yellow bar at the top says *Development build* | no such bar |
+| Installs open-avatar | **yes** | no. It has a Developer mode too, but no mods from outside |
+
+The development site puts its own, newer tinkerglass on your goggles. It changes often and may be unstable. Stay with this site afterwards: the normal one has an older version.
+
+In short: **Connect → Update → Developer mode → untrusted mods → choose open-avatar → Install.** Here is each step.
 
 **Before you start**
 
-- Download `tinkerglass-mod.zip` from the [releases](https://github.com/Rockthecasbahh/open-avatar/releases). Do not unpack it.
 - On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once: install it with [Zadig](https://zadig.akeo.ie).
 - If you tried a mod "until restart" before, restart the goggles.
 
@@ -78,7 +86,7 @@ Use the **development site, [dev.tinkerglass.org/app](https://dev.tinkerglass.or
 | A page to install mods, because tinkerglass is not on the goggles yet | Choose the mods you want, then **Review** and **Install** |
 | The tabs **Mods**, **Logs** and **More** | Nothing, go on |
 
-It is done when the tabs **Mods**, **Logs** and **More** are there.
+It is done when the page says **Mods are running** and has the tabs **Mods**, **Logs** and **More**.
 
 **3. Allow mods from outside**
 
@@ -90,9 +98,11 @@ Do not reload the page from here on: the tick would be gone.
 **4. Install open-avatar**
 
 1. Open the tab **Mods** and click **Add or remove mods**.
-2. Scroll down, past the list, to **Add Mod from ZIP file** and choose the ZIP file you downloaded.
-3. Click **Review**. It shows what changes. Then click **Install**.
-4. Wait until the tabs are back. **OPEN AVATAR** is then in the goggles' Select Aircraft menu, at the end of the list. It can take ten seconds to appear after a start.
+2. Scroll down in the list to **Untrusted** and tick **open-avatar**. Leave the mods you want to keep ticked.
+3. Click **Review** at the bottom. It shows what changes. Then click **Install**.
+4. Wait for **Mods are running**. Open-avatar is now in the list under **Mods**, with its settings. **OPEN AVATAR** is then in the goggles' Select Aircraft menu, at the end of the list. It can take ten seconds to appear after a start.
+
+**From a file instead of the list:** download `tinkerglass-mod.zip` from the [releases](https://github.com/Rockthecasbahh/open-avatar/releases) and do not unpack it. In step 2, leave open-avatar in the list alone, scroll past the list to **Add Mod from ZIP file**, and choose the file there.
 
 Open-avatar stays on the goggles until you remove it in the same place. To have it after a restart as well, *Start at power-on* has to be on, on the page's overview.
 
@@ -102,13 +112,13 @@ Open-avatar stays on the goggles until you remove it in the same place. To have 
 | --- | --- |
 | No *More* tab | The update from part 2 is not done yet |
 | No *Show and install untrusted mods* | You are on the normal site, or Developer mode is off |
-| No *Add Mod from ZIP file* | The tick is missing. It goes away when the page is reloaded |
+| No open-avatar in the list, or no *Add Mod from ZIP file* | The tick is missing. It goes away when the page is reloaded |
 | *Update the goggles first*, although it worked last time | The development site has changed since. Do part 2 again; your settings stay |
-| *avatar conflicts with fpvos* | The ZIP file is from an older release, which could not be installed beside fpvOS |
+| *avatar conflicts with fpvos* | This is an older release of open-avatar, which could not be installed beside fpvOS |
 
 **Together with fpvOS**
 
-Open-avatar and the [fpvOS mod](https://github.com/OpenOFDM/tinkerglass-mod-fpvos) can be installed together. With the tick from part 3, fpvOS is at the end of the list under *Add or remove mods*, below *Untrusted*: choose it there, and open-avatar as a ZIP file, before you click **Review**.
+Open-avatar and the [fpvOS mod](https://github.com/OpenOFDM/tinkerglass-mod-fpvos) can be installed together. With the tick from part 3, fpvOS is at the end of the list under *Add or remove mods*, below *Untrusted*, like open-avatar: tick both before you click **Review**.
 
 Each has its own row in Select Aircraft. Only one of them can use the radio at a time: choosing the other row ends the running session, and choosing it once more starts the new one.
 
@@ -252,7 +262,6 @@ Which VTX records what, and how to help with other models: [docs/recording.md](d
 - Recording in the goggles during a session, and what it costs in heat and smoothness.
 - Changing the size of the VTX's recording, and stopping and starting it by hand while armed.
 - Standby Mode's change to full power when the aircraft is armed.
-- Installing this repository through the web app. So far it was always built and pushed from a PC.
 - Open-avatar and fpvOS installed together. On a PC the two were checked with fpvOS 0.1.0: installing, the two rows, and handing over the radio.
 - Any other VTX than the Moonlight, any other goggles, any other firmware.
 

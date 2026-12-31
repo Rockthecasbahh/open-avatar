@@ -12,11 +12,15 @@
   "description": "Experimental. OPEN AVATAR is one more aircraft in Select Aircraft: choosing it stops DJI's radio, tunes the goggles' own antennas to the Avatar VTX and shows its video. Holding Back, or choosing another aircraft, gives the radio back to DJI's firmware, also after a crash. The joystick pushed up opens a quick bar, pressed the menu, after the Avatar VRX's: channels and scan, binding a new VTX, the VTX's camera, power and recording, and the mod's own settings. Built on fpvOS's mod for the Goggles 3 (Benedikt Kleiner and contributors). Goggles 3 with firmware 01.00.1600 only.",
   "authors": [
     {
-      "name": "Benedikt Kleiner",
-      "github": "https://github.com/bkleiner"
+      "name": "Rockthecasbahh",
+      "github": "https://github.com/Rockthecasbahh"
     },
     {
       "name": "open-avatar contributors"
+    },
+    {
+      "name": "Benedikt Kleiner (fpvOS, the base)",
+      "github": "https://github.com/bkleiner"
     }
   ],
   "license": "AGPL-3.0-or-later",
