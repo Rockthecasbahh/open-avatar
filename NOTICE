@@ -30,6 +30,9 @@ AR8030 PHY geometry, WiMAX IEEE 802.16e QC-LDPC decoder, H.265 0x80 record
 framing, and FE A5 OSD/command codecs are derived from apoorv1in/fpvDROID
 (GPL-2.0-or-later) and gehee/Open8030 (MIT) / gehee/fpvOS (GPL-3.0).
 
+The reading of the radio's temperatures (include/fpvos_thermal.h, heat_* in
+dsp/m7/ap_fpvos.c) follows its commit 69ee8f1.
+
 The Select Aircraft row, recording, clip polling, the handling of DJI's UI and
 the session follow tinkerglass-org/tinkerglass-mod-analog (MacieGx, yi5, LAP87
 and contributors) and earlynerd/tinkerglass-mod-open-ofdm (both

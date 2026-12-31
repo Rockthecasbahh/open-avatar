@@ -54,6 +54,7 @@ typedef struct {
     uint8_t piece[MLC_PIECES][1 + MLC_PIECE];
     uint8_t want[40]; int want_n; /* how its answer begins; 0: none comes */
     int     tries, most, on;      /* on: a round has begun */
+    int     rec;                  /* it is about what the VTX records: its picture stops, but it needs no long pause after it */
 } mlc_cmd;
 
 static inline int mlc_pack(mlc_cmd *c, const uint8_t *payload, int n, const uint8_t *want, int want_n, int most) {
@@ -84,7 +85,7 @@ static inline int mlc_camera_ok(int command, int v) {
     case 3: case 4: case 25: case 26: return v >= 1 && v <= 10;  /* saturation, sharpness; of the VTX's recording */
     case 5: return v == 0 || (v >= 3000 && v <= 7500);           /* white balance, 0 automatic */
     case 6: return v == 0 || v == 180;
-    case 9: case 10: return v == 0;                              /* the VTX's recording: start, stop */
+    case 9: case 10: return v == 0;                              /* the VTX's recording: start, stop; sent without a value */
     case 11: case 21: case 23: case 24: case 29: case 31: return v == 0 || v == 1;
     case 19: IN(shutter);
     case 20: IN(iso);
@@ -98,7 +99,7 @@ static inline int mlc_camera(mlc_cmd *c, int command, int v, uint16_t seq) {
     uint8_t p[40];
     const uint8_t d[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
     if (!mlc_camera_ok(command, v)) return -1;
-    const int n = mlc_inner(MLC_CAMERA, (uint8_t)command, seq, d, 4, p);
+    const int n = mlc_inner(MLC_CAMERA, (uint8_t)command, seq, d, command == 9 || command == 10 ? 0 : 4, p);
     return mlc_pack(c, p, n, p, n, MLC_TRIES);                   /* the answer is the command itself */
 }
 static inline int mlc_size(mlc_cmd *c, int w, int h, int fps, uint16_t seq) {
@@ -107,6 +108,23 @@ static inline int mlc_size(mlc_cmd *c, int w, int h, int fps, uint16_t seq) {
     const uint8_t d[6] = { 0, (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)h, (uint8_t)(h >> 8), (uint8_t)fps };
     const int n = mlc_inner(MLC_CAMERA, 8, seq, d, 6, p);
     return mlc_pack(c, p, n, p, n, MLC_TRIES);
+}
+/* What the VTX records itself, on its card: the same command with 1 in front, not 0. Its answer is the command, then its picture starts again (2 to 4 s without one).
+ * Heard from a real VRX with a Moonlight on 2026-12-30: the six with 60 and 30 pictures; 9 and 10, start and stop, without any data. 1080p at 100 is in the list
+ * of the Moonlight's recording board and in its manual, 720p at 100 on the Mini 1S's page: not heard. The VTX refuses nothing, which VTX has which: ml_rec.h */
+static const struct { uint16_t w, h; uint8_t fps; const char *name; } mlc_rec[] = {      /* in the VRX's order */
+    { 3840, 2160, 60, "4KP60" }, { 3840, 2160, 30, "4KP30" }, { 2704, 1520, 60, "2.7KP60" }, { 2704, 1520, 30, "2.7KP30" },
+    { 1920, 1080, 100, "1080P100" }, { 1920, 1080, 60, "1080P60" }, { 1280, 720, 100, "720P100" }, { 1280, 720, 60, "720P60" } };
+#define MLC_RECS ((int)(sizeof mlc_rec / sizeof *mlc_rec))
+static inline int mlc_rec_at(int h, int fps) { for (int i = 0; i < MLC_RECS; i++) if (mlc_rec[i].h == h && mlc_rec[i].fps == fps) return i; return -1; }
+static inline int mlc_rec_size(mlc_cmd *c, int h, int fps, uint16_t seq) {
+    uint8_t p[40];
+    const int i = mlc_rec_at(h, fps);
+    if (i < 0) return -1;
+    const uint8_t d[6] = { 1, (uint8_t)mlc_rec[i].w, (uint8_t)(mlc_rec[i].w >> 8), (uint8_t)h, (uint8_t)(h >> 8), (uint8_t)fps };
+    const int n = mlc_inner(MLC_CAMERA, 8, seq, d, 6, p), r = mlc_pack(c, p, n, p, n, MLC_TRIES);
+    c->rec = r == 0;
+    return r;
 }
 /* power: value + 4 = dBm: 10 25 mW, 19 200, 21 300, 23 500, 24 600. standby: 1 low power until armed, 0 full power at once (the VTX's own value
  * is the other way round) */
@@ -165,6 +183,7 @@ typedef struct {
     int      have;                /* a report has come */
     double   volt, temp_c, snr_db;
     int      standby, armed, errors;
+    int      rec_have, rec, room; /* it has told its recording (mlc_card()): 0 idle, 1 records, 2 no card or a full one; free on the card, tenths of a GB */
     uint32_t down_khz, up_khz;
 } mlc_report;
 /* 20 0e: 109 bytes, one to six a second */
@@ -186,6 +205,15 @@ static inline int mlc_status(const uint8_t *p, int n, mlc_report *r) {
     r->up_khz = BE32(33); r->down_khz = BE32(37);
 #undef BE16
 #undef BE32
+    return 1;
+}
+/* 20 2f, its data beginning with 1: the recording and the card, as 1, state, free tenths of a GB (32 bits); after linking, at each change and every 5 s while it
+ * records. Without a card all of it was 0 (recorded 2026-12-25), with one 0 and 58.6 GB, then 1 and 58.5 GB (live 2026-12-30) */
+static inline int mlc_card(const uint8_t *p, int n, mlc_report *r) {
+    if (n < 21 || p[0] != 0x20 || p[1] != 0x2f || p[8] != 6 || p[15] != 1) return 0;
+    const uint32_t room = mlc_rd32(p + 17);
+    r->rec_have = 1; r->room = room > 1000000u ? 1000000 : (int)room;
+    r->rec = p[16] == 1 ? 1 : p[16] == 2 || !room ? 2 : 0;
     return 1;
 }
 /* 01: the link record: whose goggles it takes us for and who it is (ids as in the beacon) */

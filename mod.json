@@ -7,7 +7,7 @@
   "sdk": "^1.0.0",
   "id": "avatar",
   "name": "open-avatar",
-  "version": "0.8.8",
+  "version": "0.9.0",
   "summary": "Unofficial open source video receiver for DJI Goggles 3: Walksnail Avatar (Moonlight) on the goggles' own radio.",
   "description": "Experimental. OPEN AVATAR is one more aircraft in Select Aircraft: choosing it stops DJI's radio, tunes the goggles' own antennas to the Avatar VTX and shows its video. Holding Back, or choosing another aircraft, gives the radio back to DJI's firmware, also after a crash. The joystick pushed up opens a quick bar, pressed the menu, after the Avatar VRX's: channels and scan, binding a new VTX, the VTX's camera, power and recording, and the mod's own settings. Built on fpvOS's mod for the Goggles 3 (Benedikt Kleiner and contributors). Goggles 3 with firmware 01.00.1600 only.",
   "authors": [
@@ -39,12 +39,14 @@
     "adds an OPEN AVATAR row to the stock Select Aircraft menu; choosing it starts a session, choosing another aircraft there or holding Back ends it",
     "restarts the goggles' O4 radio with a Moonlight receive program in its RAM while a session runs, and with DJI's firmware afterwards, also after a crash",
     "transmits on 5.8 GHz while a session runs: the beacon the VTX needs to send its video, and the settings chosen in the menu, which the VTX keeps",
+    "measures how hot the goggles' radio is during a session, says in the feed row when it gets hot and over the picture to land when it is critical (80 °C at the amplifiers, 90 °C in the chip); it does not stop or weaken the link by itself",
     "does not start while Analog or OpenOFDM has the radio, or while an O4 aircraft is armed",
     "shows the video on the goggles' video plane, and over it the link's numbers and, if asked for, the session's log (core.display's overlay card)",
     "takes the joystick's press and its push up during a session, for its menu (core.display's lease)",
     "keeps the bound VTX's number and the values sent to each VTX in its data folder",
     "hides what DJI's OSD shows of an O4 link and its connection messages, keeps the goggles awake, and records with the goggles' own recorder during a session",
     "answers DJI's repeated question for the last O4 background clip from memory during a session, which saves CPU",
+    "raises a few of DJI's threads during a session, so that a busy CPU delays neither the panel nor the fan, and puts them back at its end: the UI's own to the highest ordinary priority (nice -20), those that copy the screen (dji_media_server) and the one that sets the fan (dji_sys) to real-time priority 2. A session that is killed leaves these two kinds raised until the next one ends or the goggles restart",
     "adds an open-avatar page to the tinkerglass console and a status row on Home"
   ],
   "assets": [
@@ -213,6 +215,25 @@
       "default": true,
       "live": true,
       "help": "Shows the flight controller's OSD over the picture: MSP DisplayPort in Betaflight's HD layout (53 x 20). Its typeface: the OSD Fonts mod. The feed row goes to a line the OSD leaves free."
+    },
+    "rec_device": {
+      "type": "enum",
+      "label": "Recording device",
+      "default": "Both",
+      "options": [
+        "Both",
+        "VTX",
+        "Goggles"
+      ],
+      "live": true,
+      "help": "VTX: its own camera's picture on its card, in the size and rate chosen in the menu (Settings, Record Set). Goggles: what the panel shows, with DJI's own recorder, on the goggles' card; not while a PC is connected by USB, which has the card then. Both: one press for the two."
+    },
+    "takeoff_rec": {
+      "type": "bool",
+      "label": "Takeoff recording",
+      "default": true,
+      "live": true,
+      "help": "Arming starts the recording, disarming stops it. The record button stops and starts it in between."
     },
     "debug": {
       "type": "bool",

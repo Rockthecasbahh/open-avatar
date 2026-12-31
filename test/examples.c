@@ -9,7 +9,7 @@ static void config(const char *k, const char *v, int r) { (void)k; (void)v; (voi
 static void number(int i) { (void)i; }
 static void nothing(void) { }
 static int log_tail(char *o, size_t n) { (void)n; o[0] = 0; return 0; }
-static av_host H = { order, config, number, number, nothing, nothing, log_tail, ".", "" };
+static av_host H = { order, config, number, number, nothing, nothing, nothing, log_tail, ".", "" };
 static av_menu M; static av_live L; static av_config C = { .quality = 3, .feed = 1, .ranging = 1, .weak = 1, .lowbat = 350, .osd = 1, .fcc = 1, .autoch = 1 };
 static tg_ui *ui; static const char *dir; static int bad;
 static void save(const char *name) {

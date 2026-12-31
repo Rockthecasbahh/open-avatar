@@ -58,6 +58,7 @@
 #include "ml_wide_host.h"
 #include "ml_burst.h"
 #include "ml_ctl.h"
+#include "ml_heat.h"
 #include "ml_link.h"
 #include "ml_mark.h"
 #include "ml_read.h"
@@ -134,6 +135,7 @@ typedef struct {
     uint32_t     stage_seq;
     s2_sched_tlm tlm;
     int          tlm_ok, started;
+    mlh_heat     heat; int heat_add; uint64_t heat_log;    /* how hot the goggles' radio is; --heat-add, bench: so much more is said */
     uint64_t     last_hb, t0_us, end_us, next_print, dump_from;
     uint32_t     staged, slots_seen, slots_missed, slots_stale;
     uint32_t     seen_s, looked_s, seen, looked;  /* VTX found / looked for, since the last status line and in all */
@@ -236,6 +238,8 @@ typedef struct {
     uint32_t     size_no; int size_due, size_sent;               /* the VTX's picture has a new size: it waits for this number; we asked for one */
     uint64_t     size_us, size_said_us, pic_us;                  /* its last message, our last confirmation, the last picture */
     mlc_report   air; uint64_t air_us;                           /* the VTX's last report */
+    int          card_rec, card_room, card_n;                    /* its recording and its card as logged last */
+    struct { uint32_t sum, kind; } odd[32]; int odd_n;           /* messages that are not read and were logged */
     uint8_t      air_vtx[4], air_gog[4]; int air_named, pic_w, pic_h, pic_fps;
     double       clk_off; int64_t clk_tick; uint64_t clk_us; int clk_have;   /* our clock (the radio's ticks) against CLOCK_MONOTONIC, us; the least delay of the slots */
     pthread_mutex_t lat_mu; struct { uint64_t pts, taken; } lat[64]; uint32_t lat_n;   /* pictures at the decoder: when the VTX took them, on our monotonic clock */
@@ -245,7 +249,7 @@ typedef struct {
     uint32_t     h_ok[5], h_video[5], h_pics[5]; uint64_t h_us[5]; int h_n;   /* quarter seconds back: banks, bytes, pictures */
     double       level;                                          /* the best antenna, dB, without its gain */
     int          dec_w, dec_h; pthread_mutex_t vo_mu; int vo_mu_on;
-    uint64_t     resized_us;                                     /* when the VTX announced the size or rate it was told */
+    uint64_t     resized_us; int resized_rec;                    /* when the VTX announced the size or rate it was told; 1: it was the one it records at */
     /* --hunt: the VTX called on one channel after the other until it answers */
     uint32_t     hunt[8]; int hunt_n, hunt_i, hunt_left, hunting, hop, hunt_view, hunt_hushed; uint64_t hunt_until, hunt_most; double hunt_each;
     int          q_big[8];                                       /* the picture's height */
@@ -255,7 +259,7 @@ typedef struct {
     mlc_who      who;                        /* which VTX answers: read before it is named, by the same thread */
     int          rd_want, rd_on; uint32_t rd_part; int16_t *rd_iq[2]; int rd_fill;
     pthread_t    rd_th; int rd_th_on; pthread_mutex_t rd_mu; pthread_cond_t rd_cv; int rd_full, rd_stop;
-    struct { uint8_t g[4], v[4]; } rd_id[8]; int rd_ids; uint32_t rd_done, rd_right, rd_came, rd_most, rd_heard, rd_kept; uint64_t rd_us; double rd_db, rd_cfo;
+    struct { uint8_t g[4], v[4]; } rd_id[8]; int rd_ids; uint32_t rd_done, rd_right, rd_came, rd_most, rd_heard, rd_kept; const char *rd_keep; uint64_t rd_us; double rd_db, rd_cfo;
     int16_t      *rd_play; int rd_play_n;    /* --view-bind=FILE, bench */
     double       late; int late_n, taken;    /* --view-bind-late=S,N, bench: a VTX that knows us, its button pressed S s after BIND; until then FILE's first N pieces, then the others */
     uint32_t     v_kept;
@@ -341,7 +345,11 @@ enum { CTL_REFUSED = 8 };                      /* beside MLC_*: a value or a mom
 
 static int mlk_linked(const mlk_ctx *c) { return c->vrx.since >= MLL_TO_04 + 8; }
 
-static uint64_t size_hold(const mlk_ctx *c, uint64_t now) { return c->resized_us && now - c->resized_us < SIZE_HOLD_US ? SIZE_HOLD_US - (now - c->resized_us) : 0; }
+/* order: 1 the picture's size, 2 the size it records at. The stock VRX sends those 3 to 4 s apart (heard 2026-12-30) */
+static uint64_t size_hold(const mlk_ctx *c, uint64_t now, int order) {
+    const uint64_t t = order == 2 && c->resized_rec ? 4000000u : SIZE_HOLD_US;
+    return c->resized_us && now - c->resized_us < t ? t - (now - c->resized_us) : 0;
+}
 /* ---- the flight controller's OSD ---- */
 #define OSD_OLD_US 1500000u                 /* so long without a word from it: what it said is not shown any more */
 static void osd_show(mlk_ctx *c) {          /* (osd_mu held) */
@@ -391,7 +399,8 @@ static void osd_status(mlk_ctx *c, uint64_t now) {
     pthread_mutex_unlock(&c->osd_mu);
 }
 
-static int size_order(const char *line) { int id, at = 0; return sscanf(line, "%d %n", &id, &at) == 1 && at && !strncmp(line + at, "size ", 5); }
+/* 1 the picture's size, 2 the size the VTX records at (its picture starts again as well); 0 neither */
+static int size_order(const char *line) { int id, at = 0; return sscanf(line, "%d %n", &id, &at) != 1 || !at ? 0 : !strncmp(line + at, "size ", 5) ? 1 : !strncmp(line + at, "recsize ", 8) ? 2 : 0; }
 static void ctl_state(mlk_ctx *c, int id, int state, const char *what) {
     static const char *const say[] = { "-", "sending", "answered", "no answer" };
     c->cmd_id = id; c->cmd_state = state;
@@ -450,6 +459,7 @@ static void ctl_do(mlk_ctx *c, const char *line) {
     if (++c->cmd_seq > 60000u) c->cmd_seq = 1u;
     if (sscanf(o, "cam %d %d", &a, &b) == 2) r = mlc_camera(&c->cmd, a, b, c->cmd_seq);
     else if (sscanf(o, "size %d %d %d", &a, &b, &d) == 3) r = mlc_size(&c->cmd, a, b, d, c->cmd_seq);
+    else if (sscanf(o, "recsize %d %d", &a, &b) == 2) r = mlc_rec_size(&c->cmd, a, b, c->cmd_seq);
     else if (sscanf(o, "power %d", &a) == 1) r = mlc_power_ok(a, c->fcc) ? mlc_power(&c->cmd, a) : -1;
     else if (sscanf(o, "standby %d", &a) == 1) r = mlc_standby(&c->cmd, a);
     if (r != 0) memset(&c->cmd, 0, sizeof c->cmd);
@@ -465,14 +475,14 @@ static void ctl_read(mlk_ctx *c, uint64_t now) {
         char *s = c->ctl_buf, *nl;
         while ((nl = strchr(s, '\n'))) {
             *nl = 0;
-            if (size_order(s)) for (int i = c->ctl_waits - 1; i >= 0; i--) if (size_order(c->ctl_wait[i])) {      /* the later one counts */
+            if (size_order(s)) for (int i = c->ctl_waits - 1; i >= 0; i--) if (size_order(c->ctl_wait[i]) == size_order(s)) {      /* the later one counts */
                 memmove(c->ctl_wait[i], c->ctl_wait[i + 1 < 8 ? i + 1 : i], sizeof c->ctl_wait[0] * (size_t)(c->ctl_waits - 1 - i));
                 c->ctl_waits--;
             }
             if (strstr(s, " osd ")) ctl_do(c, s);                         /* (nothing for the VTX: it does not wait for its answers) */
             else if (c->ctl_waits < 8) {
                 snprintf(c->ctl_wait[c->ctl_waits++], sizeof c->ctl_wait[0], "%.63s", s);
-                if (size_order(s) && size_hold(c, now)) printf("ml-ctl: %6.2f s  order %.40s: waits %.1f s for the VTX\n", mlk_secs(c), s, (double)size_hold(c, now) / 1e6);
+                if (size_order(s) && size_hold(c, now, size_order(s))) printf("ml-ctl: %6.2f s  order %.40s: waits %.1f s for the VTX\n", mlk_secs(c), s, (double)size_hold(c, now, size_order(s)) / 1e6);
             }
             s = nl + 1;
         }
@@ -483,7 +493,7 @@ static void ctl_read(mlk_ctx *c, uint64_t now) {
     /* one after the other: an order that waits for its answer is in the way of the next, but not of these two */
     for (;;) {
         int i = 0;
-        while (i < c->ctl_waits && !(strstr(c->ctl_wait[i], "bind") || strstr(c->ctl_wait[i], "cancel") || strstr(c->ctl_wait[i], "rate ") || (c->cmd.state != MLC_SENDING && !(size_order(c->ctl_wait[i]) && size_hold(c, now))))) i++;
+        while (i < c->ctl_waits && !(strstr(c->ctl_wait[i], "bind") || strstr(c->ctl_wait[i], "cancel") || strstr(c->ctl_wait[i], "rate ") || (c->cmd.state != MLC_SENDING && !(size_order(c->ctl_wait[i]) && size_hold(c, now, size_order(c->ctl_wait[i])))))) i++;
         if (i >= c->ctl_waits) break;
         char line[64];
         memcpy(line, c->ctl_wait[i], sizeof line);
@@ -524,19 +534,44 @@ static void ear_word(mlk_ctx *c, double db) {
     if (at >= 0 && db > 0 && !c->mv.step && !mle_unsure(&c->ear, now_us()) && now_us() - c->mv.there > 1000000u) mlc_ear(&c->ch[at], db);
     ear_told(c);
 }
+/* What it says that is not read yet, each once and at most four of a kind: other VTXs can only be told apart by it (nobody knows yet where a VTX tells its kind) */
+static void ctl_unknown(mlk_ctx *c, const char *what, const uint8_t *p, int n) {
+    uint32_t sum = 2166136261u, kind = n > 5 ? (uint32_t)(p[0] << 16 | p[1] << 8 | (p[2] == 0xff ? p[5] : 0)) : p[0];
+    int k = 0;
+    for (int i = 0; i < n; i++) sum = (sum ^ p[i]) * 16777619u;
+    for (int i = 0; i < c->odd_n; i++) { if (c->odd[i].sum == sum) return; k += c->odd[i].kind == kind; }
+    if (k >= 4 || c->odd_n == (int)(sizeof c->odd / sizeof *c->odd)) return;
+    c->odd[c->odd_n].sum = sum; c->odd[c->odd_n++].kind = kind;
+    char s[3 * 80 + 1] = ""; int at = 0;
+    for (int i = 0; i < n && i < 80; i++) at += snprintf(s + at, sizeof s - (size_t)at, "%02x ", p[i]);
+    printf("ml-ctl: %6.2f s  %s, %d bytes: %s\n", mlk_secs(c), what, n, s);
+}
 /* a message of the VTX, in front of a bank's video */
 static void ctl_message(void *ctx, const uint8_t *p, int n) {
     mlk_ctx *c = ctx;
     uint8_t g[4], v[4];
     int w, h, f; uint32_t no;
-    if (mlc_answer(&c->cmd, p, n)) { ctl_state(c, c->cmd_id, MLC_DONE, "the VTX"); if (c->cmd.want[1] == MLC_CAMERA && c->cmd.want[5] == 8) { c->size_sent = 3; c->resized_us = now_us(); } return; }
+    if (mlc_answer(&c->cmd, p, n)) { if (n > c->cmd.want_n) ctl_unknown(c, "the answer says more", p, n); ctl_state(c, c->cmd_id, MLC_DONE, "the VTX"); if (c->cmd.want[1] == MLC_CAMERA && (c->cmd.want[5] == 8 || c->cmd.want[5] == 21)) {      /* (21, the stabilization: its picture starts again as well) */
+            c->size_sent = 3; c->resized_us = now_us(); c->resized_rec = c->cmd.rec;
+        }
+        return; }
     if (n > 2 && p[0] == 0x20 && p[1] == 0x42) { osd_bytes(c, p + 2, n - 2); return; }
-    if (mlc_status(p, n, &c->air)) { c->air_us = now_us(); ear_word(c, c->air.snr_db); air_say(c, 's', c->air.snr_db, c->air.errors); return; }
+    if (mlc_status(p, n, &c->air)) {
+        c->air_us = now_us(); ear_word(c, c->air.snr_db); air_say(c, 's', c->air.snr_db, c->air.errors); return; }
+    if (mlc_card(p, n, &c->air)) {
+        if ((!c->card_n || c->air.rec != c->card_rec || abs(c->air.room - c->card_room) >= 10) && c->card_n < 200) {      /* (each change, and every GB) */
+            static const char *const is[3] = { "idle", "records", "no card" };
+            c->card_n++; c->card_rec = c->air.rec; c->card_room = c->air.room;
+            printf("ml-ctl: %6.2f s  the VTX's recorder: %s (%d), %d.%d GB free\n", mlk_secs(c), is[c->air.rec], p[16], c->air.room / 10, c->air.room % 10);
+        }
+        return;
+    }
     if (mlc_link(p, n, g, v)) {
         if (n > 21) ear_word(c, air_db((uint32_t)p[13] | (uint32_t)p[14] << 8));
         if (n > 21) air_say(c, 'l', air_db((uint32_t)p[13] | (uint32_t)p[14] << 8), p[21]);
         if (!c->air_named || memcmp(c->air_vtx, v, 4))
             printf("ml-ctl: %6.2f s  picture from VTX %02x%02x%02x%02x, its goggles %02x%02x%02x%02x\n", mlk_secs(c), v[0], v[1], v[2], v[3], g[0], g[1], g[2], g[3]);
+        if (c->air_named && memcmp(c->air_vtx, v, 4)) c->air.rec_have = 0;      /* another one: its card is not this one's */
         memcpy(c->air_vtx, v, 4); memcpy(c->air_gog, g, 4); c->air_named = 1;
         return;
     }
@@ -544,7 +579,9 @@ static void ctl_message(void *ctx, const uint8_t *p, int n) {
         if (c->size_sent && no != c->size_no) c->resized_us = now_us();
         if (no != c->size_no || w != c->pic_w || h != c->pic_h || f != c->pic_fps) printf("ml-ctl: %6.2f s  the VTX announces %dx%d at %d (number %u)\n", mlk_secs(c), w, h, f, no);
         c->pic_w = w; c->pic_h = h; c->pic_fps = f; c->size_no = no; c->size_due = 1; c->size_us = now_us();
+        return;
     }
+    ctl_unknown(c, "not read", p, n);
 }
 
 /* The radio's clock against ours: every slot has the radio's time in it and comes a little later; the least delay counts */
@@ -598,13 +635,15 @@ static void ctl_status(mlk_ctx *c, uint64_t now) {
     if (c->h_ok[0] != c->h_ok[1] || !c->ok_us) c->ok_us = now;
     printf("ml-status gap=%d link=%s ok=%d kbps=%d fps=%d ms=%d dist=%d bars=%d level=%d", c->d_ok ? (int)((now - c->ok_us) / 1000u) : -1, link, (int)lround(100 * (share > 1 ? 1 : share)), k ? (int)((c->h_video[0] - c->h_video[k]) * 8e-3 / sec) : 0,
            k ? (int)lround((c->h_pics[0] - c->h_pics[k]) / sec) : 0, now - c->lat_us < 1000000u ? (int)lround(c->lat_ms) : -1, c->dist_n && share > 0.3 ? (int)lround(c->dist_m) : -1, c->view_on ? ctl_bars(c, share) : 0, (int)lround(c->level));
-    if (c->air_us && now - c->air_us < 5000000u) printf(" mv=%d temp=%d snr=%d standby=%d armed=%d", (int)lround(c->air.volt * 1000), (int)lround(c->air.temp_c), (int)lround(c->air.snr_db), c->air.standby, c->air.armed);
+    if (c->air_us && now - c->air_us < 5000000u) printf(" mv=%d temp=%d snr=%d standby=%d armed=%d rec=%d room=%d", (int)lround(c->air.volt * 1000), (int)lround(c->air.temp_c), (int)lround(c->air.snr_db), c->air.standby, c->air.armed, c->air.rec_have ? c->air.rec : -1, c->air.rec_have ? c->air.room : 0);
     if (c->air_named) printf(" vtx=%02x%02x%02x%02x", c->air_vtx[0], c->air_vtx[1], c->air_vtx[2], c->air_vtx[3]);
     if (c->who.two && c->vrx.since != -2) printf(" two=1");
+    int amp, chip;
+    if (mlh_now(&c->heat, now, &amp, &chip)) printf(" amp=%d chip=%d", amp == MLH_NONE ? amp : amp + c->heat_add, chip == MLH_NONE ? chip : chip + c->heat_add);
     if (c->pics.ok && c->pics.h) printf(" size=%d", c->pics.h >= 1000 ? 1080 : c->pics.h);
     if (c->cap_have) printf(" cam=%d", c->cap_n60 > 30u ? 60 : c->cap_odd || c->d_pics ? 100 : 0);
     if (c->cmd_id) printf(" cmd=%d:%d", c->cmd_id, c->cmd_state);
-    if (size_hold(c, now)) printf(" hold=%d", (int)(size_hold(c, now) / 1000000u) + 1);
+    if (size_hold(c, now, 1)) printf(" hold=%d", (int)(size_hold(c, now, 1) / 1000000u) + 1);
     printf(" mod=%d wide=%d", c->mod, c->w_change && now - c->w_change < 9000000u ? 3 : c->xw && c->w.step == MLW_AT40 ? 1 : c->w.want && c->w.hold ? 2 : 0);     /* 2: chosen, but it did not work; 3: on the way */
     if (c->pair.step) printf(" bind=%d", c->pair.step);
     if (c->pair.step == MLP_PAIRED || (c->pair.step == MLP_E && c->pair.video)) printf(" new=%02x%02x%02x%02x", c->pair.id[0], c->pair.id[1], c->pair.id[2], c->pair.id[3]);
@@ -614,7 +653,17 @@ static void ctl_status(mlk_ctx *c, uint64_t now) {
 }
 
 /* Once a second, for the log: the delay's parts (from the camera to our decoder, in the decoder, until the panel shows it), how finely the VTX codes, how it is */
+static void heat_log(mlk_ctx *c, uint64_t now) {     /* every 10 s, with or without a VTX: DJI's own log says nothing about it during a session */
+    if (!c->ctl || now - c->heat_log < 10000000u) return;
+    int amp, chip;
+    const int known = mlh_now(&c->heat, now, &amp, &chip);
+    if (!known && !c->heat_log) { if (now - c->t0_us < 5000000u) return; }      /* (the first look takes a moment) */
+    c->heat_log = now;
+    if (!known) { printf("ml-heat: %3.0f s  the radio's temperature is not known\n", mlk_secs(c)); return; }
+    printf("ml-heat: %3.0f s  the goggles' radio: amplifiers %d and %d C, chip %d C%s\n", mlk_secs(c), mlh_mid(&c->heat, 0), mlh_mid(&c->heat, 1), chip, c->heat_add ? " (more is shown: a test)" : "");
+}
 static void ctl_log(mlk_ctx *c, uint64_t now) {
+    heat_log(c, now);
     if (!c->ctl || now - c->lp.at < 1000000u) return;
     const double n = c->lp.n ? c->lp.n : 1, kn = c->lp.known ? c->lp.known : 1;
     if (c->lp.n || c->pics.fine[1].n) {
@@ -671,8 +720,8 @@ static void *rd_run(void *arg) {
         mlr_info how;
         const int right = mlr_read(x, MLR_MOST, ML_AIR_HZ, rd_message, c, &how);
         const uint32_t took = (uint32_t)(now_us() - t);
-        if (!right && how.fit > 0.4 && how.banks && c->rd_kept < 12) {      /* a burst that should have been read: kept as it came, to be looked into (the button is pressed once) */
-            FILE *f = fopen("/tmp/avatar_bind.bin", c->rd_kept ? "ab" : "wb");
+        if (c->rd_keep && !right && how.fit > 0.4 && how.banks && c->rd_kept < 12) {      /* --bind-keep=FILE, test: a burst that should have been read, as it came */
+            FILE *f = fopen(c->rd_keep, c->rd_kept ? "ab" : "wb");
             if (f) { (void)fwrite(in, 1, MLK_WIDE_HEAD + MLK_WIDE_BYTES, f); fclose(f); }
             c->rd_kept++;
         }
@@ -1982,6 +2031,7 @@ static int mlk_slot_cb(const uint8_t slot[S2_FIQ_SLOT_BYTES], void *ctx) {
     s2_sched_tlm_from_slot(slot, &c->tlm);
     c->tlm_ok = 1;
     c->slots_seen++;
+    { const uint32_t hot = rd32(slot + S2_FIQ_HEAT_OFF); if (hot >> 24 != c->heat.word >> 24) (void)mlh_take(&c->heat, hot, now_us()); }
     if (c->ctl && c->end_us) {
         const uint64_t now = now_us();
         const uint32_t mark = rd32(slot + 24u) & 0xff000000u;
@@ -2557,7 +2607,7 @@ int cmd_ml_link(int argc, char **argv) {
     const char *bind_play = NULL; double late = 0; int late_n = 0;
     int rb_row = 26, rb_n = 8, rb_pair = 0;                  /* the VTX in our 22.4 MS/s rows: -3.52 MHz, and its +22.7 kHz on the bench (C2 snapshots) */
     double wide_row0 = MLX_ROW0_US;
-    double away[2 * GAPS]; const char *ear_as = ""; double mk[4 * GAPS]; int mk_n = 0; int away_n = 0, quick_ok = 1, fo_off = 0, drift = 0; const char *x_play = NULL, *film = NULL; int wide_ok = 0, wide_first = 0, act = 0, mock = 0;
+    const char *rd_keep = NULL; int heat_add = 0; double away[2 * GAPS]; const char *ear_as = ""; double mk[4 * GAPS]; int mk_n = 0; int away_n = 0, quick_ok = 1, fo_off = 0, drift = 0; const char *x_play = NULL, *film = NULL; int wide_ok = 0, wide_first = 0, act = 0, mock = 0;
     double row0_us = 1457.67;   /* the VTX's row 0 in Moonlight mode's ring (1,454.46 failed outright, live 2026-12-26) */
     const char *view_out = NULL;
     uint8_t gain = AR8030_S2_TX_GAIN_SAFE_MIN;
@@ -2604,6 +2654,8 @@ int cmd_ml_link(int argc, char **argv) {
         else if (!strcmp(a, "--view-fine")) fine = 1;                            /* the rows' place put right from 2 samples on */
         else if (!strcmp(a, "--view-follow")) follow = 1;           /* the panel at the camera's rate */
         else if (!strcmp(a, "--view-late-make")) late_make = 1;
+        else if (!strncmp(a, "--bind-keep=", 12)) rd_keep = a + 12;
+        else if (!strncmp(a, "--heat-add=", 11)) heat_add = atoi(a + 11);
         else if (!strncmp(a, "--view-away=", 12)) { char *e = argv[i] + 11; int n = 0; while (*e && n < 2 * GAPS) { char *b = e + 1; away[n] = strtod(b, &e); if (e == b || (*e && *e != ',') || !(away[n] >= 0)) break; n++; } away_n = n / 2; if (*e || !n || n % 2) bad = 1; }
         else if (!strncmp(a, "--view-follow=", 14)) fo_off = !atoi(a + 14);     /* 0: our calls stay where they are when the VTX has drifted */
         else if (!strncmp(a, "--view-drift=", 13)) drift = atoi(a + 13);        /* bench: the pretended VTX is so many samples off after something was in the way */
@@ -2733,6 +2785,7 @@ int cmd_ml_link(int argc, char **argv) {
         if (!c->x_ring_n) { fprintf(stderr, "ml-link: cannot read %s\n", x_ring); return 1; }
     }
     memcpy(c->vtx, vtx, 4);
+    c->rd_keep = rd_keep; c->heat_add = live ? 0 : heat_add;
     for (int i = 0; i < MLB_LEN; i++) {
         const double ph = 2.0 * M_PI * carrier * i / MLK_TX_HZ;
         c->co[i] = (float)cos(ph);

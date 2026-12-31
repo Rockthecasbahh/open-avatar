@@ -50,7 +50,7 @@ static int receiver(int argc, char **argv) {
     { FILE *f = fopen("/sim/size", "r"); if (f) { if (fscanf(f, "%d %d", &size, &cam) < 1) size = 1080; fclose(f); } }     /* the VTX keeps its picture size */
     for (int i = 1; i < argc; i++) { if (!strncmp(argv[i], "--hunt=", 7)) hunt = argv[i] + 7; if (!strcmp(argv[i], "--view-size=720")) dec = 720; if (!strncmp(argv[i], "--view-mod=", 11)) mod = atoi(argv[i] + 11); }
     if (hunt) { printf("ml-hunt mhz=%d\n", atoi(hunt)); fflush(stdout); hunt_at = ms(); }
-    int cmd = 0, state = 0, bind = 0; int64_t cmd_at = 0, bind_at = 0, next = 0; char in[400]; size_t have = 0;
+    int cmd = 0, state = 0, bind = 0, rec = 0; int64_t stands = 0, cmd_at = 0, bind_at = 0, next = 0; char in[400]; size_t have = 0;
     fcntl(0, F_SETFL, O_NONBLOCK);
     while (!r_stop) {
         struct pollfd pf = { 0, POLLIN, 0 };
@@ -59,7 +59,7 @@ static int receiver(int argc, char **argv) {
         if (n > 0) { have += (size_t)n; in[have] = 0; char *nl; while ((nl = strchr(in, '\n'))) { *nl = 0; seen("order %s", in);
             char what[80]; int id, to; if (sscanf(in, "%*d channel %d", &to) == 1) { printf("ml-channel mhz=%d %s\n", to, access("/sim/refuse", F_OK) == 0 ? "refused=1" : "moving=1"); fflush(stdout); }
             else if (sscanf(in, "%*d auto %d", &to) == 1 || strstr(in, " osd ")) { }
-            else if (sscanf(in, "%d %79[^\n]", &id, what) == 2 && sscanf(what, "rate %d", &mod) != 1) { cmd = id; state = 1; cmd_at = ms(); int w; if (sscanf(what, "size %d %d %d", &w, &size, &cam) == 3) { FILE *f = fopen("/sim/size", "w"); fprintf(f, "%d %d", size, cam); fclose(f); hold = ms() + 5000; } if (!strcmp(what, "bind")) { bind = 1; bind_at = ms(); } if (!strcmp(what, "cancel")) bind = 0; }
+            else if (sscanf(in, "%d %79[^\n]", &id, what) == 2 && sscanf(what, "rate %d", &mod) != 1) { cmd = id; state = 1; cmd_at = ms(); if (!strcmp(what, "cam 9 0")) rec = 1; if (!strcmp(what, "cam 10 0")) rec = 0; if (!strncmp(what, "recsize ", 8)) stands = ms() + 3300; int w; if (sscanf(what, "size %d %d %d", &w, &size, &cam) == 3) { FILE *f = fopen("/sim/size", "w"); fprintf(f, "%d %d", size, cam); fclose(f); hold = ms() + 5000; } if (!strcmp(what, "bind")) { bind = 1; bind_at = ms(); } if (!strcmp(what, "cancel")) bind = 0; }
             have = strlen(nl + 1); memmove(in, nl + 1, have + 1); } }
         const int64_t t = ms();
         if (state == 1 && t - cmd_at > 300) state = 2;
@@ -77,12 +77,14 @@ static int receiver(int argc, char **argv) {
         if (t < next) continue;
         next = t + 250;
         { static char other[12]; FILE *f = fopen("/sim/other", "r"); if (f) { if (fscanf(f, "%8s", other) == 1) vtx = other; fclose(f); if (bind == 6) bind = 0; } }      /* another VTX is plugged in */
-        static int64_t good; const int away = access("/sim/lost", F_OK) == 0;       /* /sim/lost: the VTX is unplugged */
+        static int64_t good; const int away = access("/sim/lost", F_OK) == 0 || t < stands;       /* /sim/lost: the VTX is unplugged */
         if (!away || !good) good = t;
         printf("ml-status gap=%d link=%s ok=98 kbps=5200 fps=60 ms=31 dist=12 bars=4 level=49", hunt ? -1 : (int)(t - good), hunt ? "wait" : bind && bind < 6 ? "pair" : t - good > 1000 ? "silent" : "video");
         { FILE *f = fopen("/sim/osd", "r"); char o[80]; if (f) { if (fgets(o, sizeof o, f)) printf("%s", o); fclose(f); } }
+        { FILE *f = fopen("/sim/heat", "r"); int amp, chip; if (f) { if (fscanf(f, "%d %d", &amp, &chip) == 2) printf(" amp=%d chip=%d", amp, chip); fclose(f); } }      /* how hot the goggles' radio is */
         if (hold > t) printf(" hold=%d", (int)((hold - t) / 1000) + 1);
-        if (!bind || bind == 6) printf(" mv=8590 temp=33 snr=21 standby=1 armed=0 vtx=%s size=%d cam=%d", bind == 6 ? "a1b2c3d4" : vtx, size, cam);
+        if (!bind || bind == 6) { const int armed = access("/sim/armed", F_OK) == 0, card = access("/sim/card", F_OK) == 0;                                  /* /sim/armed, /sim/awake (not in standby), /sim/card: the VTX's */
+            printf(" mv=8590 temp=33 snr=21 standby=%d armed=%d rec=%d room=%d vtx=%s size=%d cam=%d", !armed && access("/sim/awake", F_OK) != 0, armed, card ? rec : 2, card ? 586 : 0, bind == 6 ? "a1b2c3d4" : vtx, size, cam); }
         if (cmd) printf(" cmd=%d:%d", cmd, state); printf(" mod=%d wide=%d", mod == 8 ? 6 : mod, access("/sim/width", F_OK) == 0 ? 3 : access("/sim/at20", F_OK) != 0 && mod == 8);     /* /sim/width: the channel's width is being changed; /sim/at20: it is not wide */
         if (bind) printf(" bind=%d", bind);
         if (bind == 6) printf(" new=a1b2c3d4");
@@ -241,7 +243,8 @@ int main(int argc, char **argv) {
         run_for(800); press("b"); press("b"); run_for(300); if (G.popup) press("b");
         conf("channel=CH2\nquality=16-QAM\n"); check(wait_runs(7, 6000) && strstr(last_run(), "--mhz=5773") && strstr(last_run(), "--settings=66bf41") && strstr(last_run(), "--view-mod=4"), "set on the console's page: started again, 5770 MHz, 16-QAM");
         run_for(800);
-        conf("overlay_logs=1\nchannel=CH2\nquality=16-QAM\n"); run_for(3200); check(G.over && G.over_top && G.oy < 100, "Overlay Logs: the card at the top left"); check(runs() == 7, "without another start");
+        conf("overlay_logs=1\nchannel=CH2\nquality=16-QAM\n"); run_for(3200); { const int64_t t_ = ms(); while (ms() - t_ < 1000 && !(G.over && G.over_top && G.oy < 100)) run_for(10); }     /* (it may be looked at while it is drawn) */
+        check(G.over && G.over_top && G.oy < 100, "Overlay Logs: the card at the top left"); check(runs() == 7, "without another start");
         conf("overlay_logs=0\nfeed=0\nchannel=CH2\nquality=16-QAM\n"); run_for(3500); check(!G.over && access(RUN "/avatar/feed_row", F_OK), "logs and feed info off: nothing over the picture, DJI's battery back");
         hold_back(1700); check(gone(6000, &st) && WEXITSTATUS(st) == 0, "Back held: ended");
     } else if (part == 3) {                                             /* bind; Back held in the menu */
@@ -300,6 +303,45 @@ int main(int argc, char **argv) {
         conf("channel=CH2\nfeed=0\n"); run_for(3500); check(!G.over, "feed info off: nothing over the picture"); touch("/sim/lost"); run_for(1500); check(G.over && G.oy == 410, "the warning comes all the same");
         conf("channel=CH2\noverlay_logs=1\n"); run_for(3000); check(G.over && G.oy < 100, "with the log's card"); unlink("/sim/lost"); run_for(1200);
         hold_back(1700); check(gone(6000, &st) && WEXITSTATUS(st) == 0, "Back held: ended"); check(has("/sim/session.out", "the picture is back"), "both in the log");
+    } else if (part == 8) {                                             /* the goggles' radio gets hot: said, and nothing else done about it */
+        #define HEAT(w) do { FILE *f = fopen("/sim/heat.new", "w"); if (f) { fputs(w, f); fclose(f); rename("/sim/heat.new", "/sim/heat"); } } while (0)
+        #define SHOWN(y, most) ({ const int64_t t_ = ms(); while (ms() - t_ < (most) && !(G.over && G.oy == (y) && G.over_alpha)) run_for(10); (G.over && G.oy == (y)) ? (int)(ms() - t_) : -1; })
+        HEAT("55 58"); run_for(5200); check(G.oy == 976 && !has("/sim/session.out", "the goggles' radio:"), "55 and 58 C: nothing is said");
+        HEAT("76 60"); run_for(900); check(G.oy == 976 && has("/sim/session.out", "76 C, hot, said in the feed row"), "76 C: said in the row under the picture");
+        HEAT("81 60"); { const int d = SHOWN(780, 2000); const int64_t t0 = ms(); check(d >= 0 && d < 1000 && G.oh == 300 && has("/sim/session.out", "81 C, critical"), "81 C: the words over the picture after %d ms", d);
+          press("u"); run_for(400); check(G.popup && G.oy == 780, "with the quick bar open too"); press("b"); run_for(300);
+          const int off = SHOWN(976, 8000); check(off >= 0 && ms() - t0 > 4500 && ms() - t0 < 7000, "gone after %.1f s: the ground can be seen", (double)(ms() - t0) / 1e3);
+          touch("/sim/lost"); check(SHOWN(410, 3000) >= 0, "the signal lost as well: said in the middle"); unlink("/sim/lost"); check(SHOWN(976, 3000) >= 0, "and gone with the picture's return");
+          const int again = SHOWN(780, 16000); check(again >= 0 && ms() - t0 > 18000 && ms() - t0 < 21500, "said again after %.1f s", (double)(ms() - t0) / 1e3); }
+        HEAT("78 60"); run_for(900); check(!has("/sim/session.out", "78 C"), "78 C: still critical, no going to and fro");
+        HEAT("70 60"); check(SHOWN(976, 2000) >= 0 && has("/sim/session.out", "70 C, not hot any more"), "70 C: over");
+        HEAT("60 91"); check(SHOWN(780, 2000) >= 0 && has("/sim/session.out", "91 C, critical"), "the chip at 91 C: likewise");
+        unlink("/sim/heat"); run_for(8000); check(!has("/sim/session.out", "not known any more"), "no values: it holds for a while"); run_for(3500); check(has("/sim/session.out", "not known any more") && G.oy == 976, "then it is forgotten, and said so in the log");
+        { int n = 0; slurp(SEEN); for (char *p = text; (p = strstr(p, "order ")); p++) n += strstr(p, " osd ") != p + 7;       /* (the 25 mW at the first link are told in every session without the FCC mode) */
+          check(runs() == 1 && n == 1 && has(SEEN, "order 2 power 10") && !has(SEEN, "ended") && !has(SEEN, "run stock"), "through all of it the receiver went on as it was: no order because of the heat, no new start"); }
+        hold_back(1700); check(gone(6000, &st) && WEXITSTATUS(st) == 0, "Back held: ended");
+    } else if (part == 9) {                                             /* recording: arming, the buttons, disarming; on the VTX and in the goggles */
+        #define COUNT(w) ({ int n_ = 0; slurp(SEEN); for (char *p_ = text; (p_ = strstr(p_, w)); p_++) n_++; n_; })
+        #define BY(w, n, most) ({ const int64_t t_ = ms(); while (ms() - t_ < (most) && COUNT(w) < (n)) run_for(20); COUNT(w) == (n) ? (int)(ms() - t_) : -1; })
+        #define FILE_IS(p, is, most) ({ const int64_t t_ = ms(); while (ms() - t_ < (most) && (access(p, F_OK) == 0) != (is)) run_for(20); (access(p, F_OK) == 0) == (is); })
+        #define START " cam 9 0"
+        #define STOP " cam 10 0"
+        #define A RUN "/avatar/"
+        conf("rec_device=VTX\n"); touch("/sim/card"); run_for(4200); check(!COUNT(START) && !COUNT(STOP), "linked, not armed: nothing is recorded");
+        touch("/sim/armed"); { const int d = BY(START, 1, 2000); check(d >= 0 && d < 700, "armed: the VTX is told to record after %d ms", d); } run_for(1500); check(COUNT(START) == 1 && !COUNT(STOP), "once");
+        press("u"); run_for(400); press("l"); press("o"); check(BY(STOP, 1, 1500) >= 0, "Record in the quick bar: stopped"); run_for(1200); press("o"); check(BY(START, 2, 1500) >= 0, "and started again"); press("b"); run_for(1200);
+        touch(A "rec_press"); check(BY(STOP, 2, 1500) >= 0 && FILE_IS(A "rec_press", 0, 300), "the goggles' record button: stopped"); run_for(1200); touch(A "rec_press"); check(BY(START, 3, 1500) >= 0, "and started"); run_for(1500);
+        unlink("/sim/armed"); { const int d = BY(STOP, 3, 2000); check(d >= 0 && d < 700, "disarmed: stopped after %d ms", d); } run_for(9000); check(COUNT(START) == 3 && COUNT(STOP) == 3, "and it stays so: %d, %d", COUNT(START), COUNT(STOP));
+        touch(A "rec_press"); run_for(700); check(COUNT(START) == 3 && has("/sim/session.out", "No recording in Standby Mode"), "in standby: said, nothing sent");
+        press("o"); run_for(400); press("urdrrooo"); check(COUNT("recsize 1080 60") == 1, "the size it records at");
+        { int warned = 0; const int64_t e = ms() + 5500; while (ms() < e) { run_for(30); if (G.over && G.oy == 410) warned = 1; } check(!warned && !has("/sim/session.out", "signal is lost"), "its picture stands still for 3 s: no lost signal"); }
+        for (int i = 0; i < 3 && G.popup; i++) press("b");
+        conf("rec_device=Goggles\n"); run_for(2500); touch(A "rec_press"); run_for(700); check(has("/sim/session.out", "The goggles have no card") && access(A "rec_on", F_OK) != 0, "the goggles have no card: said"); mkdir("/mnt", 0755); mkdir("/mnt/media_rw", 0755); mkdir("/mnt/media_rw/sdcard0", 0755); conf("\n"); run_for(2500);
+        touch("/sim/armed"); check(BY(START, 4, 2000) >= 0 && FILE_IS(A "rec_on", 1, 500), "both: the goggles' recorder is asked as well"); touch(A "rec_runs"); run_for(7000);
+        check(access(A "rec_on", F_OK) == 0 && !has("/sim/session.out", "The goggles do not record"), "it runs"); unlink("/sim/armed"); check(BY(STOP, 4, 2000) >= 0 && FILE_IS(A "rec_on", 0, 500), "disarmed: both stop"); unlink(A "rec_runs"); run_for(1500);
+        unlink("/sim/card"); conf("rec_device=VTX\n"); run_for(2500); touch("/sim/armed"); run_for(4500); check(has("/sim/session.out", "No card in the VTX, or it is full"), "no card: said"); unlink("/sim/armed"); run_for(1500); check(COUNT(STOP) == 5, "and stopped all the same");
+        touch("/sim/card"); touch("/sim/awake"); run_for(800); touch(A "rec_press"); check(BY(START, 6, 2000) >= 0, "started by hand on the ground"); run_for(1500);
+        hold_back(1700); check(gone(6000, &st) && WEXITSTATUS(st) == 0 && COUNT(STOP) == 6, "Back held: the VTX stops recording before the session ends");
     } else if (part == 7) {                                             /* the FCC mode, on and off; the channel chosen by itself */
         run_for(3600); const char *r = last_run();
         check(strstr(r, "--fcc") && strstr(r, "--mhz=5917") && strstr(r, "--scan=5663,5698,5738,5773,5808,5842,5881,5917") && strstr(r, "--pick-channel"), "FCC on: all eight listened to, 5914 the one before:%.120s", r + 3);

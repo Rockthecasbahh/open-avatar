@@ -38,6 +38,17 @@ The radio's programs live in its memory only. Leaving open-avatar loads DJI's ow
 
 These rules are plain C headers without any radio code, and are tested on a PC.
 
+## The radio's heat
+
+DJI's radio program measures how hot the amplifiers and the radio chip are, but it is off during a session. So the bridge measures them itself, five times a second, and hands them on with every slot (`heat_*` in `dsp/m7/ap_fpvos.c`, after fpvOS).
+
+| What the pilot sees | Amplifiers | Radio chip |
+| --- | --- | --- |
+| "Radio hot" in the feed row | from 75 °C | from 85 °C |
+| "RADIO OVERHEATING", land now: over the picture for 6 seconds, then for 4 of every 20, and in the feed row all the time | from 80 °C | from 90 °C |
+
+**Open-avatar only warns.** It neither stops the transmitter nor turns it down, however hot the radio gets: in the air a lost picture is the greater danger. fpvOS lowers its power at the temperatures of the second row and stops transmitting 5 °C above them. The warnings' rules are in `include/ml_heat.h` and tested on a PC. If the sensors give nothing, the link goes on, Device Info shows a dash, and the log says that the temperature is not known.
+
 ## Rules worth keeping
 
 - The transmitter is off unless a program is told `--live-tx`. A session with `--dry` never gives that order.

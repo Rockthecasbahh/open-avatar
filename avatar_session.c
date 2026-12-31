@@ -61,7 +61,7 @@
 static char g_run[256], g_root[256];
 static FILE *g_log;
 static volatile sig_atomic_t g_quit;
-static av_live L = { .link = "off", .battery = -1, .ms = -1, .dist = -1, .gap = -1, .channel = MLC_CHP };
+static av_live L = { .link = "off", .battery = -1, .ms = -1, .dist = -1, .gap = -1, .rec = -1, .channel = MLC_CHP };
 static av_config C;
 static av_menu M;
 static int64_t g_said;                      /* the last ml-status line */
@@ -297,6 +297,9 @@ static void config_load(void) {
     C.antennas = !!strncmp(v, "All", 3) && !!strncmp(v, "Both", 4);    /* (Both: the setting's name until 0.3.1) */
     C.fcc = L.fcc = read_bool("fcc", 0);
     C.autoch = read_bool("auto_channel", 1);
+    read_config("rec_device", v, sizeof v, "Both");
+    C.recdev = !strncmp(v, "VTX", 3) ? MLV_VTX : !strncmp(v, "Goggles", 7) ? MLV_GOGGLES : MLV_BOTH;
+    C.takeoff = read_bool("takeoff_rec", 1);
     /* MHz; until 0.6.2 it was the name in the CE list. One that is not allowed now (FCC turned off) is not used, but kept for later */
     read_config("channel", v, sizeof v, "5839");
     int at = mlc_at(atoi(v));
@@ -435,14 +438,15 @@ static void lease_give(void) {
 #define CARD_Y 48
 #define CARD_W 820
 #define CARD_H 330
-enum { O_OFF, O_MSG, O_FEED, O_LOGS, O_LOST, O_HELLO, O_TOP };  /* a message; the feed row; the log's card and the row; the warning and the row; the logotype at the start; the feed row at the top */
+enum { O_OFF, O_MSG, O_FEED, O_LOGS, O_LOST, O_HELLO, O_TOP, O_HEAT };  /* a message; the feed row; the log's card and the row; the warning and the row; the logotype at the start; the feed row at the top */
 #define LOST_X 460                              /* the warning, in the middle of the picture (the log's card is above it) */
 #define LOST_Y 410
 #define LOST_W 1000
 #define LOST_H 190
+#define HEAT_Y 780                              /* the heat warning, low in the picture */
 static const struct { int x, y, w, h; } BOX[] = {
     [O_MSG] = { 360, 600, 1200, 140 }, [O_HELLO] = { 430, 385, 1060, 310 }, [O_FEED] = { 0, AV_FEED_Y, TG_UI_W, AV_FEED_H }, [O_LOGS] = { 0, CARD_Y, TG_UI_W, TG_UI_H - CARD_Y },
-    [O_LOST] = { 0, LOST_Y, TG_UI_W, TG_UI_H - LOST_Y }, [O_TOP] = { 0, 0, TG_UI_W, 54 } };
+    [O_LOST] = { 0, LOST_Y, TG_UI_W, TG_UI_H - LOST_Y }, [O_TOP] = { 0, 0, TG_UI_W, 54 }, [O_HEAT] = { 0, HEAT_Y, TG_UI_W, TG_UI_H - HEAT_Y } };
 
 static struct {
     tg_ui *ui;
@@ -520,7 +524,7 @@ static void feed_draw(void) {
         overlay_push(0, 0, TG_UI_W, 54);
         return;
     }
-    if (O.mode != O_FEED && O.mode != O_LOGS && O.mode != O_LOST) return;
+    if (O.mode != O_FEED && O.mode != O_LOGS && O.mode != O_LOST && O.mode != O_HEAT) return;
     av_clear(O.ui, 0, AV_FEED_Y, TG_UI_W, AV_FEED_H);
     if (C.feed) av_feed_at(O.ui, &L, &C, av_feed_where(&L, &C) == AV_FEED_USUAL ? AV_FEED_USUAL : AV_FEED_LOW);
     overlay_push(0, AV_FEED_Y, TG_UI_W, AV_FEED_H);
@@ -566,6 +570,30 @@ static void lost_draw(int64_t now) {
     overlay_push(LOST_X, LOST_Y, LOST_W, LOST_H);
     shown = 1;
 }
+/* The goggles' radio is critically hot: said over the picture, a while and again and again (mlh_box()); the link goes on as it is. The row under the picture says it all the time */
+static int g_heat_box;
+static void heat_draw(int64_t now) {
+    static int shown;
+    if (O.mode != O_HEAT && O.mode != O_LOST && O.mode != O_LOGS) { shown = 0; return; }
+    if (!g_heat_box) { if (shown) { av_clear(O.ui, LOST_X, HEAT_Y, LOST_W, LOST_H); overlay_push(LOST_X, HEAT_Y, LOST_W, LOST_H); } shown = 0; return; }
+    char s[96];
+    snprintf(s, sizeof s, "Radio at %d \xc2\xb0""C: land now, then let it cool", L.hot);
+    av_warning(O.ui, LOST_X, HEAT_Y, LOST_W, LOST_H, "RADIO OVERHEATING", s, now / 500 % 2 == 0);
+    overlay_push(LOST_X, HEAT_Y, LOST_W, LOST_H);
+    shown = 1;
+}
+static void heat_look(int64_t now) {
+    static int was; static int64_t since, known;
+    if (L.rad) known = now;
+    else if (L.heat != MLH_FINE && now - known > 10000) { L.heat = was = MLH_FINE; logf_("the radio's temperature is not known any more"); }
+    if (L.heat != was) {
+        if (L.heat == MLH_LAND) { since = now; event("The goggles' radio is overheating: land now"); }
+        else if (L.heat == MLH_HOT && was == MLH_FINE) event("The goggles' radio is hot");
+        logf_("the goggles' radio: %d C, %s (amplifiers %d C, chip %d C); the link goes on", L.hot, L.heat == MLH_LAND ? "critical, the pilot is told to land" : L.heat ? "hot, said in the feed row" : "not hot any more", L.amp, L.chip);
+        was = L.heat;
+    }
+    g_heat_box = L.heat == MLH_LAND && mlh_box(now - since);
+}
 /* Is it? It was there for 2 s, and nothing good has come for half a second. Not while we took it away ourselves (another channel, a scan, pairing) or
  * the VTX changes its picture's size or its channel's width, until the picture is back from that. At 40 MHz a change of channel is no excuse: it takes 0.01 s,
  * and Avatar looks for an unplugged VTX on another channel first (the warning came 6 s late, rehearsal 2026-12-29) */
@@ -573,7 +601,7 @@ static int g_moving;                            /* it is being taken to another 
 static void lost_look(int64_t now, int away) {
     static int64_t since, last, busy;           /* the picture is there since; was there last; we were at it last */
     static int back;                            /* the picture has come back from the change under way */
-    const int there = !strcmp(L.link, "video") && L.gap >= 0 && L.gap < 500, was = L.lost, change = L.to_size || L.wide == 3;
+    const int there = !strcmp(L.link, "video") && L.gap >= 0 && L.gap < 500, was = L.lost, change = L.to_size || L.wide == 3 || now < M.still;
     if (away || L.hunt || L.scanning || (L.bind >= AV_BIND_WAIT && L.bind < AV_BIND_OK)) since = busy = 0;                    /* it counts anew */
     if (!change) back = 0;
     else if (there && now - last > 500) back = 1, busy = 0;
@@ -682,9 +710,8 @@ static pid_t start(int *rfd, int seconds) {
         ARG(scan);
         if (pick) ARG("--pick-channel");
     }
-    if (!g_dry) {   /* 12 unreadable bursts as they came, 0.7 MB */
-        ARG("--view-bank-capture=/tmp/avatar_lost.bin"); ARG("--view-bank=2"); ARG("--view-bank-n=12"); ARG("--view-bank-ant=1"); ARG("--view-bank-lost");
-    }
+    static char warm[24]; const char *const add = g_dry ? getenv("AVATAR_HEAT") : NULL;          /* AVATAR_HEAT=N, transmitter off: the warnings, as if the radio were N C hotter */
+    if (add && strlen(add) < 4 && strspn(add, "0123456789") == strlen(add) && *add) { snprintf(warm, sizeof warm, "--heat-add=%s", add); ARG(warm); }
     if (more) {
         snprintf(bench, sizeof bench, "%s", more);
         for (char *k = strtok(bench, " "); k && n < 54; k = strtok(NULL, " ")) ARG(k);
@@ -710,7 +737,7 @@ static pid_t start(int *rfd, int seconds) {
     g_ctl = q[1];
     (void)fcntl(g_ctl, F_SETFL, O_NONBLOCK);
     char all[400] = "";
-    for (int i = 2; i < n; i++) if (strncmp(arg[i], "--tables", 8) && strncmp(arg[i], "--view-bank", 11)) snprintf(all + strlen(all), sizeof all - strlen(all), " %s", arg[i]);
+    for (int i = 2; i < n; i++) if (strncmp(arg[i], "--tables", 8)) snprintf(all + strlen(all), sizeof all - strlen(all), " %s", arg[i]);
     logf_("started: %s, %d MHz%s%s:%s (pid %d)", mlc_name(L.channel, C.fcc), f, C.fcc ? ", FCC mode" : "", g_dry ? ", DRY RUN (transmitter off)" : "", all, (int)pid);
     g_with.channel = L.channel; g_with.quality = quality; g_with.antennas = C.antennas; g_with.fcc = C.fcc; g_with.autoch = C.autoch; g_osd_said = 0;
     L.scanning = g_scan == 1 || pick; L.hunt = g_scan == 2 ? L.channel + 1 : 0;
@@ -728,6 +755,64 @@ static int do_order(const char *text) {
     logf_("menu: order %d: %s", id, text);
     return id;
 }
+/* ---- recording: ml_rec.h says when, here is what it needs to know and what it asks for ----
+ * The goggles' own recorder runs in DJI's UI (preload/record.c). In the run folder: rec_on is ours, it is to record; rec_runs is its answer; rec_press: the goggles'
+ * record button, or Record in DJI's shortcut bar, was pressed */
+static mlv_state V;
+static int g_rec_press, g_rec_id;               /* pressed in our menu; the order that is out */
+static int64_t g_rec_at, g_say_at;
+static void rec_press_menu(void) { g_rec_press = 1; }
+static int run_file(const char *name, int make) {       /* 1 make it, 0 take it away, -1 is it there? */
+    char p[320];
+    path_in(p, sizeof p, g_run, name);
+    if (make < 0) return access(p, F_OK) == 0;
+    if (!make) return unlink(p) == 0;
+    const int fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0) close(fd);
+    return fd >= 0;
+}
+static void say(const char *s, uint32_t tone, int ms, int64_t now) { snprintf(L.say, sizeof L.say, "%s", s); L.say_tone = tone; g_say_at = now + ms; }
+/* The goggles' card. DJI's software takes it out and gives it to the PC while the USB cable is in one: their recorder then refuses (-1008) */
+static int gog_nocard(void) {
+    static const char *at; char b[8] = "";
+    if (!at && !(at = getenv("AVATAR_CARD"))) at = "/mnt/media_rw/sdcard0";
+    if (access(at, F_OK) == 0) return 0;
+    const int fd = open("/config/usb_gadget/g1/functions/mass_storage.0/lun.0/file", O_RDONLY | O_CLOEXEC);
+    const int n = fd >= 0 ? (int)read(fd, b, sizeof b) : 0;
+    if (fd >= 0) close(fd);
+    return n > 0 && b[0] == '/' ? 2 : 1;
+}
+static void rec_begin(void) { mlv_init(&V); (void)run_file("rec_on", 0); (void)run_file("rec_press", 0); }
+static void rec_look(int64_t now) {
+    static const char *const word[] = { "", "No VTX to record with", "No recording in Standby Mode", "No card in the VTX, or it is full", "Recording: no answer from the VTX", "The VTX does not record", "The VTX stopped recording", "The goggles do not record", "The goggles have no card", "The PC has the goggles' card: unplug USB" };
+    static int gog; static int64_t since;
+    const int was = V.vtx, wasg = V.gog, press = run_file("rec_press", 0), video = !strcmp(L.link, "video");
+    mlv_now n = { .link = video && g_ctl >= 0, .tel = L.tel, .armed = L.armed, .standby = L.standby, .rec = L.tel ? L.rec : -1, .gog = run_file("rec_runs", -1), .nocard = C.recdev == MLV_VTX ? 0 : gog_nocard(),
+                  .device = C.recdev, .takeoff = C.takeoff, .press = press || g_rec_press, .busy = M.sent_id || M.big_id };
+    if (g_rec_id) {                             /* (another order's number: this one is over, and its answer was missed) */
+        if (L.cmd_id == g_rec_id) n.answer = L.cmd_state == AV_DONE ? MLV_ANSWERED : L.cmd_state == AV_SENDING ? MLV_WAITS : MLV_FAILED;
+        else if (L.cmd_id > g_rec_id) n.answer = MLV_ANSWERED;
+        if (n.answer == MLV_WAITS && now - g_rec_at > 9000) n.answer = MLV_FAILED;
+        if (n.answer != MLV_WAITS) g_rec_id = 0;
+    }
+    if (n.press) logf_("record pressed: %s", press ? "the goggles' button" : "our menu");
+    g_rec_press = 0;
+    const int act = mlv_look(&V, &n, now);
+    if (act) {
+        g_rec_id = do_order(act == MLV_START ? "cam 9 0" : "cam 10 0"); g_rec_at = now;
+        if (!g_rec_id) g_rec_id = 1 << 30, g_rec_at = now - 8500;             /* (not taken: again in half a second) */
+    }
+    if (V.gog != gog) { gog = V.gog; (void)run_file("rec_on", gog); }
+    const int runs = V.vtx && V.told && n.rec != 2;                            /* (shown only once the VTX has answered) */
+    if ((runs || V.gog) && !since) since = now; else if (!runs && !V.gog) since = 0;
+    if (V.vtx != was || V.gog != wasg) logf_("recording: VTX %s, goggles %s (armed %d, the VTX says %d)", V.vtx ? "on" : "off", V.gog ? "on" : "off", n.tel ? n.armed : -1, n.rec);
+    if (V.say) { logf_("recording: %s", word[V.say]); event(word[V.say]); say(word[V.say], 0xffffc23du, 5000, now); V.say = 0; }
+    else if ((was || wasg) && !V.vtx && !V.gog && L.rec_s) say("Recording stopped", 0xffffffffu, 2500, now);
+    if (L.say[0] && now > g_say_at) L.say[0] = 0;
+    L.rec_vtx = runs; L.rec_gog = V.gog; L.rec_s = since ? (int)((now - since) / 1000) : 0;
+}
+/* Leaving on the ground: the VTX would go on until its battery is taken out, and its last file is lost then */
+static void rec_leave(int64_t now) { if (V.gog) mlv_gog(&V, 0, now); if ((V.vtx || V.told) && !(L.tel && L.armed)) mlv_vtx(&V, 0, L.rec, now); }
 /* the bitrate: the receiver changes it while the link goes on */
 static void rate_order(int again) {
     char t[16];
@@ -800,7 +885,7 @@ static int do_log_tail(char *out, size_t n) {
     if (nl) { r -= (size_t)(nl + 1 - out); memmove(out, nl + 1, r + 1); }
     return (int)r;
 }
-static const av_host HOST = { do_order, do_config, do_channel, do_scan, do_bind, do_bind_stop, do_log_tail, DATA_DIR, AVATAR_VERSION };
+static const av_host HOST = { do_order, do_config, do_channel, do_scan, rec_press_menu, do_bind, do_bind_stop, do_log_tail, DATA_DIR, AVATAR_VERSION };
 
 static int stock(void) {
     logf_("putting DJI's radio firmware back (fpvos_view stock)");
@@ -1037,6 +1122,7 @@ int main(int argc, char **argv) {
     saved_load();
     config_load();
     av_init(&M);
+    rec_begin();
     event("Taking DJI's radio, tuning to Avatar");
     home();
     if (lease_take() != 0) logf_("another app shows its picture: no menu in this session");
@@ -1066,12 +1152,14 @@ int main(int argc, char **argv) {
             else have = take_lines(buf, have + (size_t)r, sizeof buf);
         }
         int64_t now = mono_ms();
-        if (now - g_said > 1500 && strcmp(L.link, "off")) { snprintf(L.link, sizeof L.link, "off"); L.tel = 0; L.bars = 0; L.bind = L.fresh = 0; L.gap = -1; }   /* the receiver is not running */
+        if (now - g_said > 1500 && strcmp(L.link, "off")) { snprintf(L.link, sizeof L.link, "off"); L.tel = L.rad = 0; L.bars = 0; L.bind = L.fresh = 0; L.gap = -1; }   /* the receiver is not running */
         const int track = av_track(&M, &HOST, &L, now);
         L.to_size = M.big_id ? M.big_size : 0; L.to_fps = M.big_fps;
         if (L.bound[0]) { saved_use(L.bound); L.bound[0] = 0; }
         else if (L.vtx[0] && !strcmp(L.link, "video") && (L.bind == 0 || L.bind >= AV_BIND_OK)) saved_use(L.vtx);
         lost_look(now, stop_at || g_restart || asked);
+        heat_look(now);
+        rec_look(now);
 
         /* the buttons */
         int leave = 0;
@@ -1092,8 +1180,12 @@ int main(int argc, char **argv) {
         }
 
         /* the end, or another start */
-        if (!stop_at && (g_quit || leave || now >= end || leave_asked())) {
-            const char *by = g_quit ? "a signal" : leave ? "Back held" : now >= end ? "the test's length" : "another aircraft, or Stop";
+        static const char *by; static int64_t by_at;
+        if (!stop_at && !by && (g_quit || leave || now >= end || leave_asked())) {
+            by = g_quit ? "a signal" : leave ? "Back held" : now >= end ? "the test's length" : "another aircraft, or Stop"; by_at = now;
+            rec_leave(now);
+        }
+        if (!stop_at && by && (!(V.due || V.out) || strcmp(L.link, "video") || now - by_at > 1200)) {      /* (a VTX that records hears first that it is to stop) */
             logf_("leaving: %s", by);
             event("Leaving: DJI's radio comes back");
             D.state = "Leaving"; D.tone = TG_UI_DOT_AMBER;
@@ -1157,12 +1249,14 @@ int main(int argc, char **argv) {
             hello_draw(t);
             if (t >= HELLO_HOLD + HELLO_FADE) { hello = 0; overlay_off(); logf_("logotype shown for %d ms", (int)t); }
         }
-        if (!hello && (!P.ui || L.lost || O.mode == O_LOST)) {
-            static int64_t next_lost;
-            const int want = C.overlay ? O_LOGS : L.lost ? O_LOST : !C.feed ? O_OFF : av_feed_where(&L, &C) == AV_FEED_TOP ? O_TOP : O_FEED;
+        if (!hello && (!P.ui || L.lost || O.mode == O_LOST || g_heat_box || O.mode == O_HEAT)) {
+            static int64_t next_lost, next_heat;
+            const int want = C.overlay ? O_LOGS : L.lost ? O_LOST : g_heat_box ? O_HEAT : !C.feed ? O_OFF : av_feed_where(&L, &C) == AV_FEED_TOP ? O_TOP : O_FEED;
             if (want != O.mode && now >= next_draw) { if (overlay_open(want) != 0) next_draw = now + 1000; else next_draw = next_logs = 0; }
-            if (now >= next_draw) { next_draw = now + 250; feed_draw(); }
+            if (O.mode == O_LOGS && now >= next_logs + 250) { next_logs = now + 500; logs_draw(now - g_t0); }     /* (overdue: the other three can take every turn; until 0.8.9 the card stayed empty then) */
+            else if (now >= next_draw) { next_draw = now + 250; feed_draw(); }
             else if (now >= next_lost) { next_lost = now + 250; lost_draw(now); }
+            else if (now >= next_heat) { next_heat = now + 250; heat_draw(now); }
             else if (now >= next_logs) { next_logs = now + 500; logs_draw(now - g_t0); }     /* never both at once: a frame names one changed part */
         }
         feed_flag(C.feed && !hello);

@@ -3,7 +3,8 @@
  *
  * DJI's media service encodes what the display shows and writes the usual DJI_nnnn.MOV; only the ways to it ask for an
  * aircraft: the shortcut bar's Record and the handler of the buttons. During a session both lead here. The recording ends
- * with the session. From OpenOFDM (record.c), which has the way to the recorder from the Analog mod.
+ * with the session. When it records is the session's to say, so that arming and the button do the same to the VTX and to the
+ * goggles (avatar_session.c, rec_look()): run/avatar/rec_on is its wish, rec_runs our answer, rec_press a press. From OpenOFDM (record.c), which has the way to the recorder from the Analog mod.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -11,10 +12,12 @@
 #define _GNU_SOURCE
 #endif
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "osd.h"
 
-enum { BY_QUICK_BAR = 1, BY_MOTOR_UP = 4, BY_MOTOR_OFF = 5, BY_SESSION_END = 100 };
+enum { BY_QUICK_BAR = 1, BY_MOTOR_UP = 4, BY_MOTOR_OFF = 5, BY_SESSION_END = 100, BY_SESSION };
 enum { IDLE = 1, STARTING, RECORDING, STOPPING };       /* media_rec_record_status_e */
 
 static const tg_host *H;
@@ -23,6 +26,14 @@ static volatile int g_ours;     /* started during the session */
 
 static int state(void) { return R.get ? R.state(R.get()) : IDLE; }
 int record_runs(void) { const int s = state(); return s == STARTING || s == RECORDING; }
+
+#define RUN(name) TG_PATH_RUN "/avatar/" name
+static void mark(const char *path, int on)
+{
+    if (!on) { (void)unlink(path); return; }
+    const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0) close(fd);
+}
 
 static int go(int want, int by)
 {
@@ -37,7 +48,7 @@ static int go(int want, int by)
 static int record_press(int trigger, int long_press)
 {
     if (!R.get || !stock_osd_in_session()) return 0;
-    if (!long_press && trigger != BY_MOTOR_UP && trigger != BY_MOTOR_OFF) go(!record_runs(), trigger);
+    if (!long_press && trigger != BY_MOTOR_UP && trigger != BY_MOTOR_OFF) mark(RUN("rec_press"), 1);
     return 1;
 }
 
@@ -75,7 +86,18 @@ __attribute__((visibility("default"))) void DuQuickBarRecordCaptureItem_onTap(vo
 
 void record_step(int on)
 {
-    if (on || !R.get || !g_ours) return;
+    static int was, runs = -1, tries, wait;
+    if (!R.get) return;
+    if (on) {
+        const int want = access(RUN("rec_on"), F_OK) == 0, is = record_runs();
+        if (want != was) { was = want; tries = wait = 0; }
+        if (is != runs) { runs = is; mark(RUN("rec_runs"), is); }
+        if (wait > 0) wait--;
+        else if (want != is && tries < 3) { tries++; wait = 6; go(want, BY_SESSION); }     /* 1.5 s for each try; a full card: the session gives up */
+        return;
+    }
+    if (was || runs > 0) { was = 0; runs = -1; mark(RUN("rec_on"), 0); mark(RUN("rec_runs"), 0); }
+    if (!g_ours) return;
     if (!record_runs() || go(0, BY_SESSION_END) == 0) g_ours = 0;     /* else again next round */
 }
 

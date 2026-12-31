@@ -45,7 +45,8 @@ static const struct { const char *key, *order; const opt *o; int n, first; } SET
                        { 10000, "10000" }, { 12800, "12800" }, { 16000, "16000" }, { 20000, "20000" }, { 25600, "25600" }, { 51200, "51200" }), 0 },
     [AVS_ISOMODE]  = { "isomode", "cam 29 %d", OPTS({ 0, "Highest" }, { 1, "Fixed" }), 0 },
     [AVS_DNR2]     = { "dnr2d", "cam 28 %d", NOISE, 1 },
-    [AVS_VTXREC]   = { "vtxrec", "cam %d 0", OPTS({ 9, "Start" }, { 10, "Stop" }), 0 },
+    [AVS_RECSIZE]  = { "recsize", "", OPTS({ 2160060, "4KP60" }, { 2160030, "4KP30" }, { 1520060, "2.7KP60" }, { 1520030, "2.7KP30" }, { 1080100, "1080P100" }, { 1080060, "1080P60" },
+                       { 720100, "720P100" }, { 720060, "720P60" }), 5 },      /* height * 1000 + rate, in the order of mlc_rec[] */
     [AVS_LOOP]     = { "loop", "cam 11 %d", OFF_ON, 1 },
     [AVS_EIS]      = { "eis", "cam 21 %d", OFF_ON, 0 },
     [AVS_RECTIME]  = { "rectime", "cam 22 %d", OPTS({ 5, "5 min" }, { 10, "10 min" }, { 30, "30 min" }, { 255, "One file" }), 0 },
@@ -56,6 +57,7 @@ static const struct { const char *key, *order; const opt *o; int n, first; } SET
     [AVS_STANDBY]  = { "standby", "standby %d", OFF_ON, 1 },
     [AVS_SIZE]     = { "size", "", OPTS({ 720, "720p" }, { 1080, "1080p" }), 1 },
     [AVS_FPS]      = { "fps", "", OPTS({ 60, "Standard" }, { 100, "High" }), 1 },
+    [AVS_TYPE]     = { "type", "", OPTS({ MLT_UNKNOWN, "Not known" }, { MLT_MOONLIGHT, "Moonlight" }, { MLT_GT, "GT, GT2" }, { MLT_KIT, "Kit V2, Pro" }, { MLT_MINI, "Mini 1S" }, { MLT_NANO, "Nano V3" }), 1 },
 };
 /* The picture's modes. As in the stock menus 100 frames a second go with 720p and 1080p with 60; the stock's "Standard" and "High" bitrate are 25 Mbit/s in a
  * 20 MHz channel and 50 in 40 MHz. In 20 MHz the VTX has 8, 16 or 24 Mbit/s of video (QPSK, 16-QAM, 64-QAM), in 40 MHz about 16, 33 or 50; on which channels: ml_channel.h. The receiver asks for less by itself while the signal does not carry it (ml_rate.h), and for
@@ -65,7 +67,7 @@ static const struct { const char *name; int size, fps, quality; } MODE[MODES] = 
 static int mode_at(const av_live *l) { for (int i = 0; i < MODES; i++) if (MODE[i].size && MODE[i].size == l->size && MODE[i].fps == l->cam) return i; return -1; }
 
 /* ---- the mod's own ---- */
-enum { C_QUALITY, C_OVERLAY, C_FEED, C_DEBUG, C_RANGING, C_WEAK, C_LOWBAT, C_ANTENNAS, C_FCC, C_AUTO, C_OSD, C_COUNT };
+enum { C_QUALITY, C_OVERLAY, C_FEED, C_DEBUG, C_RANGING, C_WEAK, C_LOWBAT, C_ANTENNAS, C_FCC, C_AUTO, C_OSD, C_RECDEV, C_TAKEOFF, C_COUNT };
 static const struct { const char *key; const char *const *shown, *const *stored; int n, restart; } CFG[C_COUNT] = {
 #define L(...) (const char *const[]){ __VA_ARGS__ }
     [C_QUALITY]  = { "quality", L("8 Mbps", "16 Mbps", "24 Mbps", "50 Mbps"), L("QPSK", "16-QAM", "64-QAM", "40 MHz"), 4, 0 },
@@ -79,6 +81,8 @@ static const struct { const char *key; const char *const *shown, *const *stored;
     [C_FCC]      = { "fcc", L("Off", "On"), L("false", "true"), 2, 1 },
     [C_AUTO]     = { "auto_channel", L("Off", "On"), L("false", "true"), 2, 0 },
     [C_OSD]      = { "osd", L("Off", "On"), L("false", "true"), 2, 0 },
+    [C_RECDEV]   = { "rec_device", L("Both", "VTX", "Goggles"), L("Both", "VTX", "Goggles"), 3, 0 },      /* MLV_* */
+    [C_TAKEOFF]  = { "takeoff_rec", L("Off", "On"), L("false", "true"), 2, 0 },
 #undef L
 };
 static int cfg_at(const av_config *c, int k) {
@@ -93,14 +97,16 @@ static int cfg_at(const av_config *c, int k) {
     case C_FCC: return c->fcc;
     case C_AUTO: return c->autoch;
     case C_OSD: return c->osd;
+    case C_RECDEV: return c->recdev;
+    case C_TAKEOFF: return c->takeoff;
     default: return c->antennas == 1;
     }
 }
 
 /* ---- pages, as on the VRX ---- */
 enum { P_CHANNEL, P_SETTINGS, P_CAMERA, P_DISPLAY, P_RECORD, P_DEVICE, P_LOG, P_INFO, P_HELP, P_BIND, P_COUNT };
-enum { K_NONE, K_PAGE, K_SET, K_CFG, K_CH, K_SCAN, K_BIND, K_RESET, K_MODE };
-enum { WHY_GOGGLES, WHY_RACE, WHY_RECRES };          /* why a greyed one is */
+enum { K_NONE, K_PAGE, K_SET, K_CFG, K_CH, K_SCAN, K_BIND, K_RESET, K_MODE, K_REC, K_CARD };
+enum { WHY_GOGGLES, WHY_RACE, WHY_FORMAT, WHY_H264, WHY_COLOR };          /* why a greyed one is */
 enum { ASK_NONE, ASK_CHANNEL, ASK_SCAN, ASK_BIND, ASK_RESET, ASK_FCC };
 typedef struct { const char *name; int kind, arg; } cell;
 typedef struct { int n; cell c[4]; } line;
@@ -128,11 +134,11 @@ static const struct { const char *title; int up, rows; line r[5]; } PAGE[P_COUNT
         { 3, { { "Custom Font", K_NONE, 0 }, { "Viewfinder", K_NONE, 0 }, { "Viewfinder Edit", K_NONE, 0 } } },
         { 1, { { "Proximity Sensor", K_NONE, 0 } } } } },
     [P_RECORD] = { "Record Set", P_SETTINGS, 5, {
-        { 3, { { "VTX REC", K_SET, AVS_VTXREC }, { "REC Device", K_NONE, 0 }, { "Takeoff REC", K_NONE, 0 } } },
-        { 3, { { "REC Loop", K_SET, AVS_LOOP }, { "Format SD Card", K_NONE, 0 }, { "Format VTX", K_NONE, 0 } } },
-        { 3, { { "Built-in EIS", K_SET, AVS_EIS }, { "REC Time", K_SET, AVS_RECTIME }, { "REC Format", K_NONE, 0 } } },
-        { 3, { { "Color", K_NONE, 0 }, { "Saturation", K_SET, AVS_RSAT }, { "Sharpness", K_SET, AVS_RSHARP } } },
-        { 1, { { "REC Resolution", K_NONE, WHY_RECRES } } } } },
+        { 3, { { "VTX REC", K_SET, AVS_RECSIZE }, { "REC Device", K_CFG, C_RECDEV }, { "Takeoff REC", K_CFG, C_TAKEOFF } } },
+        { 3, { { "REC Loop", K_SET, AVS_LOOP }, { "Format SD Card", K_NONE, WHY_FORMAT }, { "Format VTX", K_NONE, WHY_FORMAT } } },
+        { 3, { { "Built-in EIS", K_SET, AVS_EIS }, { "REC Time", K_SET, AVS_RECTIME }, { "REC Format", K_NONE, WHY_H264 } } },
+        { 3, { { "Color", K_NONE, WHY_COLOR }, { "Saturation", K_SET, AVS_RSAT }, { "Sharpness", K_SET, AVS_RSHARP } } },
+        { 3, { { "Record", K_REC, 0 }, { "VTX Model", K_SET, AVS_TYPE }, { "VTX Card", K_CARD, 0 } } } } },
     [P_DEVICE] = { "Device", P_SETTINGS, 4, {
         { 3, { { "Buzzer", K_NONE, 0 }, { "Ranging Mode", K_CFG, C_RANGING }, { "Weak Signal", K_CFG, C_WEAK } } },
         { 3, { { "Reset All", K_RESET, 0 }, { "Reset VTX", K_NONE, 0 }, { "Device Info", K_PAGE, P_INFO } } },
@@ -277,6 +283,7 @@ static const char *mode_name(int size, int fps, char *o, size_t n);
 static int wide_here(const av_live *l) { return mlc_wide(chan(l), l->fcc); }
 static int rate_of(const av_live *l, int q) { return q >= 3 ? wide_here(l) ? 50 : 24 : 8 * (q + 1); }
 static int rate_now(const av_live *l, const av_config *c) { return !l->mod ? rate_of(l, c->quality) : l->wide == 1 ? l->mod == 6 ? 50 : l->mod == 4 ? 33 : 16 : 4 * l->mod; }
+static int av_records(const av_live *l) { return l->rec_vtx || l->rec_gog || (l->tel && l->rec == 1); }
 const char *av_status(const av_live *l, const av_config *c, uint32_t *tone, char *buf, size_t n) {
     static const char *const bind[] = { "", "Press the bind button", "Binding: VTX found", "Binding: pairing", "Binding: VTX restarts", "Binding: linking", "Bound", "Bind failed" };
     *tone = AMBER;
@@ -286,6 +293,8 @@ const char *av_status(const av_live *l, const av_config *c, uint32_t *tone, char
     if (l->bind >= AV_BIND_WAIT && l->bind < AV_BIND_OK) return bind[l->bind];
     if (l->two) { *tone = RED; return "Two VTXs on: switch one off"; }
     if (l->lost) { *tone = RED; snprintf(buf, n, "SIGNAL LOST  %d s", l->lost - 1); return buf; }
+    if (l->heat == MLH_LAND) { *tone = RED; snprintf(buf, n, "Radio %d\xc2\xb0""C: land now", l->hot); return buf; }
+    if (l->say[0]) { *tone = l->say_tone; return l->say; }
     if (!strcmp(l->link, "off")) return "Receiver starting";
     if (l->wide == 3) return c->quality >= 3 && wide_here(l) ? "Changing to 50 Mbps" : "Changing to 24 Mbps";
     if (!strcmp(l->link, "link")) return "Linking";
@@ -295,9 +304,11 @@ const char *av_status(const av_live *l, const av_config *c, uint32_t *tone, char
         if (l->hold > 0) snprintf(buf, n, "%s in %d s", t, l->hold); else snprintf(buf, n, "Changing to %s", t);
         return buf;
     }
+    if (l->heat == MLH_HOT) { *tone = RED; snprintf(buf, n, "Radio hot %d\xc2\xb0""C", l->hot); return buf; }
     if (l->tel && l->temp >= 90) { *tone = RED; snprintf(buf, n, "VTX Overheating %d\xc2\xb0""C", l->temp); return buf; }
     if (low_battery(l, c)) { *tone = RED; snprintf(buf, n, "VTX Low Battery %.1fV", l->mv / 1000.0); return buf; }
     if (c->weak && l->bars <= 1) { *tone = RED; return "Weak Signal"; }
+    if (av_records(l)) { *tone = l->tel && l->armed ? GREEN : WHITE; snprintf(buf, n, "REC  %d:%02d", l->rec_s / 60, l->rec_s % 60); return buf; }
     if (l->tel && l->armed) { *tone = GREEN; return "Armed"; }
     if (l->tel && l->standby) { *tone = AMBER; return "Standby Mode, low RF power"; }
     *tone = GREEN;
@@ -386,6 +397,7 @@ void av_feed_at(tg_ui *ui, const av_live *l, const av_config *c, int where) {
         poly(px, box, 4, 0xb0200e38u);
         path(px, box, 4, 1, 2.5f, (tone & 0xffffffu) | 0xc0000000u);
         centred(ui, TG_FONT_SMALL, (int)x0, w, y + 4, st, tone);
+        if (av_records(l)) tg_ui_rect(ui, (int)x0 + 26, y + 10, 18, 18, 9, RED);      /* whatever the words say */
     }
     /* how far, the channel, the signal */
     if (c->ranging && !taken(cols, 1255, 1345)) {
@@ -403,6 +415,7 @@ void av_feed_at(tg_ui *ui, const av_live *l, const av_config *c, int where) {
     if (c->debug && where == AV_FEED_USUAL) {
         if (l->tel) snprintf(s, sizeof s, "%d fps   level %d dB   SNR %d dB   VTX %d\xc2\xb0""C", l->fps, l->level, l->snr, l->temp);
         else snprintf(s, sizeof s, "%d fps   level %d dB", l->fps, l->level);
+        if (l->rad) snprintf(s + strlen(s), sizeof s - strlen(s), "   Radio %d\xc2\xb0""C", l->hot);
         label(ui, TG_FONT_SMALL, 960 - tg_ui_text_width(ui, TG_FONT_SMALL, s) / 2, AV_FEED_Y + 2, s, SOFT);
     }
 }
@@ -436,7 +449,7 @@ static int set_at(const av_menu *m, const av_live *l, int s) {
     if (s == AVS_FPS && l->cam) return find(s, l->cam);
     if (s == AVS_STANDBY && l->tel && l->standby) return 1;          /* and this in the VTX's report, while it stands by */
     if (m->goal[s]) return m->goal[s] - 1;                           /* being sent */
-    if (m->sent_id && m->sent_what == s && s != AVS_VTXREC) return find(s, m->sent_value);
+    if (m->sent_id && m->sent_what == s) return find(s, m->sent_value);
     return m->known[s] ? find(s, m->value[s]) : -1;
 }
 static void value_text(const av_menu *m, const av_live *l, const av_config *c, const cell *k, int at, char *out, size_t n) {
@@ -444,11 +457,20 @@ static void value_text(const av_menu *m, const av_live *l, const av_config *c, c
     (void)c;
     if (k->kind == K_SET) snprintf(out, n, "%s", at < 0 ? "\xe2\x80\x94" : SET[k->arg].o[at].s);
     else if (k->kind == K_CFG) snprintf(out, n, "%s", CFG[k->arg].shown[at < 0 ? 0 : at]);
-    if (k->kind == K_SET && k->arg == AVS_VTXREC && at >= 0 && !m->edit) snprintf(out, n, "%s", at ? "Off" : "On");
+    if (k->kind == K_REC) snprintf(out, n, "%s", av_records(l) ? "Stop" : "Start");
+    if (k->kind == K_CARD && l->tel && (l->rec == 0 || l->rec == 1)) snprintf(out, n, "%d.%d GB", l->room / 10, l->room % 10);      /* (free, as the VRX has it) */
+    else if (k->kind == K_CARD) snprintf(out, n, "%s", l->tel && l->rec == 2 ? "No SD" : "\xe2\x80\x94");
     if (k->kind == K_CFG && k->arg == C_QUALITY && at == 3 && !wide_here(l)) snprintf(out, n, "50 (here 24)");
 }
 static int value_at(const av_menu *m, const av_live *l, const av_config *c, const cell *k) { return k->kind == K_SET ? set_at(m, l, k->arg) : k->kind == K_CFG ? cfg_at(c, k->arg) : -1; }
 static int value_n(const av_live *l, const cell *k) { return k->kind == K_SET ? k->arg == AVS_POWER && !l->fcc ? 1 : SET[k->arg].n : k->kind == K_CFG ? CFG[k->arg].n : 0; }
+
+/* What this VTX records (ml_rec.h): by its kind and by the rate its camera runs at */
+_Static_assert(MLC_RECS == 8, "the options of AVS_RECSIZE are mlc_rec[]");
+static int type_of(const av_menu *m) { return m->known[AVS_TYPE] ? m->value[AVS_TYPE] : MLT_UNKNOWN; }
+static int may(const av_menu *m, const av_live *l, const cell *k, int at) { return k->kind != K_SET || k->arg != AVS_RECSIZE || mlt_records(type_of(m), at, l->cam); }
+/* the next option that may be chosen, from `at` on */
+static int next_may(const av_menu *m, const av_live *l, const cell *k, int at, int by, int n) { for (int i = 0; i < n && !may(m, l, k, at); i++) at = (at + by + n) % n; return at; }
 
 static void values_path(const av_menu *m, const av_host *h, char *out, size_t n) { snprintf(out, n, "%s/vtx-%s.conf", h->data_dir ? h->data_dir : ".", m->vtx); }
 static void values_load(av_menu *m, const av_host *h) {
@@ -512,10 +534,12 @@ static void try_undo(av_menu *m, const cell *k, int64_t now) {
 }
 static int send_order(av_menu *m, const av_host *h, int s, int at, int64_t now) {
     char o[64];
-    snprintf(o, sizeof o, SET[s].order, SET[s].o[at].v);
+    if (s == AVS_RECSIZE) snprintf(o, sizeof o, "recsize %d %d", SET[s].o[at].v / 1000, SET[s].o[at].v % 1000);
+    else snprintf(o, sizeof o, SET[s].order, SET[s].o[at].v);
     const int id = h->order(o);
     if (id <= 0) { note(m, "The receiver is not running", RED, now + 4000); return 0; }
     m->sent_id = id; m->sent_what = s; m->sent_value = SET[s].o[at].v; m->sent_at = now;
+    if (s == AVS_RECSIZE || s == AVS_EIS) m->still = now + 12000;
     return 1;
 }
 /* what is due now, one order at a time */
@@ -546,7 +570,6 @@ int av_track(av_menu *m, const av_host *h, const av_live *l, int64_t now) {
             if (m->sent_what == AVS_POWER && m->sent_value == 10) m->low = 2;
             values_save(m, h);
             if (quiet) { }
-            else if (m->sent_what == AVS_WB) note(m, "The VTX has it, but does not change the picture while it runs", AMBER, now + 6000);   /* (seen with the VRX as well, 2026-12-28) */
             else if (trying(m, m->sent_what)) note(m, "Press to keep it, Back to undo", ORANGE_HI, now + 10000);
             else note(m, "Done", GREEN, now + 3000);
         } else { note(m, l->cmd_state == AV_NO_ANSWER ? "No answer from the VTX" : "Not possible now", RED, now + 5000); m->goal[m->sent_what] = 0; }
@@ -554,7 +577,8 @@ int av_track(av_menu *m, const av_host *h, const av_live *l, int64_t now) {
         changed = 1;
     }
     if (m->low == 1 && !m->sent_id) { m->low = 0; m->low_at = now + 10000; }     /* not answered: again */
-    if (m->sent_id && now - m->sent_at > 9000) { note(m, "No answer from the VTX", RED, now + 5000); m->goal[m->sent_what] = 0; m->sent_id = 0; changed = 1; }   /* (the receiver started again meanwhile) */
+    if (m->sent_id && now - m->sent_at > (m->sent_what == AVS_RECSIZE ? 30000 : 9000)) {      /* (a size waits up to 20 s for the one before) */
+        note(m, "No answer from the VTX", RED, now + 5000); m->goal[m->sent_what] = 0; m->sent_id = 0; changed = 1; }   /* (the receiver started again meanwhile) */
     /* without FCC the VTX may still have the power an earlier setting or another receiver gave it, and it keeps that: 25 mW is sent once to each, four seconds after its picture came. Not in the air */
     if (l->fcc) m->low = 0, m->low_at = 0;
     else if (strcmp(l->link, "video") || !l->vtx[0]) { if (m->low != 2) m->low_at = 0; }
@@ -639,6 +663,12 @@ static void send_mode(av_menu *m, const av_host *h, const av_live *l, const av_c
 }
 static void send_set(av_menu *m, const av_host *h, const av_live *l, int s, int at, int64_t now) {
     const int v = SET[s].o[at].v;
+    if (s == AVS_TYPE) {                        /* kept here, with the VTX's number: it cannot be read from the VTX yet */
+        if (!m->vtx[0]) { note(m, "No VTX connected", RED, now + 4000); return; }
+        m->value[s] = v; m->known[s] = 1; values_save(m, h);
+        note(m, v == MLT_MOONLIGHT ? "Done" : v ? "Done. Recording is not tested on this one yet" : "Then only 1080P60 and 720P60", v == MLT_MOONLIGHT ? GREEN : AMBER, now + 6000);
+        return;
+    }
     if (s == AVS_POWER && !mlc_power_ok(v, l->fcc)) { note(m, "More than 25 mW needs FCC Mode", RED, now + 4000); return; }
     if (strcmp(l->link, "video")) { note(m, "No VTX connected", RED, now + 4000); return; }
     if (s == AVS_SIZE || s == AVS_FPS) {        /* as in the stock menus: 1080p has the standard frame rate, the high one 720p; back from there it is 1080p again */
@@ -649,6 +679,12 @@ static void send_set(av_menu *m, const av_host *h, const av_live *l, int s, int 
         if (!m->big_id && hh == l->size && f == l->cam) { note(m, "The camera is set to this", SOFT, now + 2500); return; }   /* (the VTX would not answer) */
         (void)send_big(m, h, l, hh, f, now);
         return;
+    }
+    if (s == AVS_RECSIZE || s == AVS_EIS) {     /* its picture stops for 2 to 4 s */
+        if (flying(m, l, now)) return;
+        if (l->rec_vtx || (l->tel && l->rec == 1)) { note(m, "Stop the recording first", RED, now + 4000); return; }
+        if (s == AVS_EIS && v && m->known[AVS_RECSIZE] && m->value[AVS_RECSIZE] / 1000 != 1520) { note(m, "Only when recording at 2.7K", RED, now + 4000); return; }
+        if (!m->sent_id && send_order(m, h, s, at, now)) { note(m, "Sending\xe2\x80\xa6 the picture stops for some 3 s", AMBER, now + 12000); return; }
     }
     if (tried(s)) {                             /* kept: the VTX may have it already, or gets it after the one under way */
         if (!m->sent_id && m->known[s] && m->value[s] == v) { m->goal[s] = 0; note(m, "Done", GREEN, now + 3000); return; }
@@ -673,6 +709,11 @@ static void apply(av_menu *m, const av_host *h, const av_live *l, const cell *k,
         else note(m, CFG[k->arg].restart ? "Receiver starts again" : "Done", GREEN, now + 3000);
     }
 }
+static void rec_press(av_menu *m, const av_host *h, const av_live *l, int64_t now) {
+    if (m->sent_id && m->sent_what == AVS_RECSIZE) { note(m, "The VTX is changing its recording", AMBER, now + 3000); return; }
+    note(m, av_records(l) ? "Stopping\xe2\x80\xa6" : "Starting\xe2\x80\xa6", AMBER, now + 1500);
+    h->record();
+}
 static void ask(av_menu *m, int what, int arg) { m->ask = what; m->ask_arg = arg; m->ask_sel = 0; }
 static void go(av_menu *m, int page) { m->back_row[m->page] = m->row; m->back_col[m->page] = m->col; m->page = page; m->row = m->col = m->scroll = 0; }
 
@@ -685,7 +726,7 @@ static void answer(av_menu *m, const av_host *h, const av_live *l, int64_t now) 
     case ASK_BIND: go(m, P_BIND); m->bind_ran = 0; m->bound_at = 0; h->bind(); break;
     case ASK_RESET:
         for (int k = 0; k < C_COUNT; k++) {
-            static const int dflt[C_COUNT] = { [C_FEED] = 1, [C_RANGING] = 1, [C_WEAK] = 1, [C_LOWBAT] = 3, [C_AUTO] = 1, [C_OSD] = 1 };
+            static const int dflt[C_COUNT] = { [C_FEED] = 1, [C_RANGING] = 1, [C_WEAK] = 1, [C_LOWBAT] = 3, [C_AUTO] = 1, [C_OSD] = 1, [C_RECDEV] = MLV_VTX, [C_TAKEOFF] = 1 };
             h->config(CFG[k].key, CFG[k].stored[dflt[k]], 0);
         }
         note(m, "Settings reset", GREEN, now + 3000);
@@ -695,9 +736,9 @@ static void answer(av_menu *m, const av_host *h, const av_live *l, int64_t now) 
     }
 }
 
-#define TILES 6
+#define TILES 7
 static const cell TILE[TILES] = { { "Scan", K_SCAN, 0 }, { "Channel", K_CH, 0 }, { "Mode", K_MODE, 0 }, { "ISO", K_SET, AVS_ISO },
-                                  { "Shutter", K_SET, AVS_SHUTTER }, { "White Balance", K_SET, AVS_WB } };
+                                  { "Shutter", K_SET, AVS_SHUTTER }, { "White Balance", K_SET, AVS_WB }, { "Record", K_REC, 0 } };
 int av_cell_is(const av_menu *m, int setting) { const cell *k = m->row >= 0 && m->row < PAGE[m->page].rows && m->col < PAGE[m->page].r[m->row].n ? cell_at(m) : NULL; return k && k->kind == K_SET && k->arg == setting; }
 /* the value being chosen */
 static const cell *chosen(const av_menu *m) { return !m->edit ? NULL : m->quick ? &TILE[m->tile] : cell_at(m); }
@@ -721,6 +762,7 @@ static int quick_key(av_menu *m, const av_host *h, const av_live *l, const av_co
     }
     if (key != TG_UI_OK) return 0;
     if (k->kind == K_SCAN) { if (!l->hunt && !l->scanning && !flying(m, l, now)) { h->scan(1); note(m, "Looking for the VTX\xe2\x80\xa6", AMBER, now + 9000); } return 0; }
+    if (k->kind == K_REC) { rec_press(m, h, l, now); return 0; }
     if (!m->edit) return 0;
     m->edit = 0;
     if (k->kind == K_CH) { if (m->pick != l->channel && !flying(m, l, now)) { h->channel(m->pick); note(m, "Changing channel", AMBER, now + 6000); } }
@@ -740,8 +782,8 @@ static int menu_key(av_menu *m, const av_host *h, const av_live *l, const av_con
     if (m->edit && k) {
         const int n = value_n(l, k);
         if (key == TG_UI_BACK) av_leave(m, now);
-        else if (key == TG_UI_UP) { m->pick = (m->pick + 1) % n; try_pick(m, l, k, now); }
-        else if (key == TG_UI_DOWN) { m->pick = (m->pick + n - 1) % n; try_pick(m, l, k, now); }
+        else if (key == TG_UI_UP) { m->pick = next_may(m, l, k, (m->pick + 1) % n, 1, n); try_pick(m, l, k, now); }
+        else if (key == TG_UI_DOWN) { m->pick = next_may(m, l, k, (m->pick + n - 1) % n, -1, n); try_pick(m, l, k, now); }
         else if (key == TG_UI_OK) {
             m->edit = 0;
             if (k->kind == K_CFG && k->arg == C_FCC && m->pick && !c->fcc) { if (!flying(m, l, now)) ask(m, ASK_FCC, 0); }
@@ -784,7 +826,7 @@ static int menu_key(av_menu *m, const av_host *h, const av_live *l, const av_con
     case TG_UI_OK:
         switch (k->kind) {
         case K_NONE:
-            note(m, k->arg == WHY_RACE ? "This VTX has no race mode" : k->arg == WHY_RECRES ? "Set it on the Walksnail goggles or VRX" : "Not available on the Goggles 3", OFF, now + 3500);
+            note(m, k->arg == WHY_RACE ? "This VTX has no race mode" : k->arg == WHY_FORMAT ? "Not from here: format the card in a computer" : k->arg == WHY_H264 ? "H.264: the VTX has no other" : k->arg == WHY_COLOR ? "Standard: the VTX has no other" : "Not available on the Goggles 3", OFF, now + 3500);
             break;
         case K_PAGE: go(m, k->arg); break;
         case K_SET: case K_CFG: {
@@ -792,8 +834,12 @@ static int menu_key(av_menu *m, const av_host *h, const av_live *l, const av_con
             m->edit = 1; try_begin(m, k, at); m->pick = at >= 0 ? at : k->kind == K_SET ? SET[k->arg].first : 0;
             if (value_n(l, k) == 2 && at >= 0 && !(m->big_id && k->kind == K_SET && (k->arg == AVS_SIZE || k->arg == AVS_FPS))) m->pick = !at;    /* of two, the other is
                                                                         * meant; not while the last choice is still on its way: that press took it back (live, 2026-12-29) */
+            m->pick = next_may(m, l, k, m->pick, 1, value_n(l, k));
+            if (k->kind == K_SET && k->arg == AVS_RECSIZE && type_of(m) == MLT_UNKNOWN) note(m, "For more sizes choose the VTX Model", AMBER, now + 6000);
             break;
         }
+        case K_REC: rec_press(m, h, l, now); break;
+        case K_CARD: note(m, l->tel && l->rec == 2 ? "No card in the VTX, or it is full" : "Free on the VTX's card", SOFT, now + 3500); break;
         case K_CH: if (!mlc_allowed(k->arg, l->fcc)) note(m, "Only with FCC Mode (Settings)", OFF, now + 3500); else if (k->arg == l->channel) note(m, "This is the channel in use", SOFT, now + 2500); else if (!flying(m, l, now)) ask(m, ASK_CHANNEL, k->arg); break;
         case K_SCAN: if (!l->scanning && !l->hunt && !flying(m, l, now)) ask(m, ASK_SCAN, 0); break;
         case K_BIND: if (!flying(m, l, now)) ask(m, ASK_BIND, 0); break;
@@ -954,7 +1000,8 @@ static void grid_draw(av_menu *m, tg_ui *ui, uint32_t *px, const av_live *l, con
                 int vw = tg_ui_text_width(ui, TG_FONT_STRONG, v);
                 const int tight = 30 + tg_ui_text_width(ui, TG_FONT_BODY, k->name) + 18 + vw + 56 > w;      /* "Transmit Power  1200 mW" */
                 if (tight) vw = tg_ui_text_width(ui, TG_FONT_SMALL, v);
-                tg_ui_text(ui, tight ? TG_FONT_SMALL : TG_FONT_STRONG, x + w - 56 - vw, y + (tight ? 40 : 32), v, edit ? ORANGE_HI : 0xffffd9b0u);
+                tg_ui_text(ui, tight ? TG_FONT_SMALL : TG_FONT_STRONG, x + w - 56 - vw, y + (tight ? 40 : 32), v, k->kind == K_REC ? av_records(l) ? RED : ORANGE_HI : k->kind == K_CARD && l->tel && l->rec == 2 ? AMBER : edit ? ORANGE_HI : 0xffffd9b0u);
+                if (k->kind == K_REC || k->kind == K_CARD) continue;
                 chevron(px, (float)(x + w) - 32, (float)y + 40, 1, edit ? ORANGE : OFF);
                 chevron(px, (float)(x + w) - 32, (float)y + 68, 0, edit ? ORANGE : OFF);
             }
@@ -982,8 +1029,9 @@ static void info_draw(tg_ui *ui, uint32_t *px, const av_live *l, const av_config
     if (v && is < most) snprintf(b[n++], 96, l->wide == 2 ? "Bitrate|up to %d Mbps now; %d did not hold" : "Bitrate|up to %d Mbps now; %d when the signal carries it", is, most);
     else snprintf(b[n++], 96, "Bitrate|up to %d Mbps%s", most, c->quality == 3 && !wide_here(l) ? " here; 50 on other channels" : "");
     snprintf(b[n++], 96, "Channel|%s, %d MHz%s", ch_name(l, chan(l)), ml_channels[chan(l)].mhz, l->fcc ? ", FCC mode" : "");
-    if (l->tel) snprintf(b[n++], 96, "VTX supply|%.2f V", l->mv / 1000.0); else snprintf(b[n++], 96, "VTX supply|\xe2\x80\x94");
-    if (l->tel) snprintf(b[n++], 96, "VTX temperature|%d \xc2\xb0""C", l->temp); else snprintf(b[n++], 96, "VTX temperature|\xe2\x80\x94");
+    if (l->tel) snprintf(b[n++], 96, "VTX supply, heat|%.2f V, %d \xc2\xb0""C", l->mv / 1000.0, l->temp); else snprintf(b[n++], 96, "VTX supply, heat|\xe2\x80\x94");
+    if (l->rad && l->amp != MLH_NONE && l->chip != MLH_NONE) snprintf(b[n++], 96, "Goggles' radio|%d \xc2\xb0""C, its amplifiers %d \xc2\xb0""C", l->chip, l->amp);
+    else if (l->rad) snprintf(b[n++], 96, "Goggles' radio|%d \xc2\xb0""C", l->hot); else snprintf(b[n++], 96, "Goggles' radio|\xe2\x80\x94");
     if (l->tel) snprintf(b[n++], 96, "Signal at the VTX|%d dB over noise", l->snr); else snprintf(b[n++], 96, "Signal at the VTX|\xe2\x80\x94");
     if (v) snprintf(b[n++], 96, "Signal here|%d dB, %d %% of the data right", l->level, l->ok); else snprintf(b[n++], 96, "Signal here|\xe2\x80\x94");
     if (l->battery >= 0) snprintf(b[n++], 96, "Goggles battery|%d %%%s", l->battery, l->charging ? ", charging" : ""); else snprintf(b[n++], 96, "Goggles battery|\xe2\x80\x94");
@@ -993,7 +1041,7 @@ static void info_draw(tg_ui *ui, uint32_t *px, const av_live *l, const av_config
 }
 static void help_draw(tg_ui *ui, uint32_t *px) {
     static const char *const s[] = {
-        "Joystick up|Quick menu: channel, mode, ISO, shutter, white balance", "Joystick press|This menu; press on a value to change it",
+        "Joystick up|Quick menu: channel, mode, camera, recording", "Joystick press|This menu; press on a value to change it",
         "Up / Down|Change the value, press to send it", "Back|One step back; closes the menu", "Hold Back|Leave open-avatar, back to DJI",
         "Values|The VTX never tells its settings: shown is", "|what was last sent from these goggles", "Distance|An estimate, counted from where it linked",
         "ISO, Shutter|Some VTXs store them without using them", "FCC Mode|Settings; off in Europe and wherever it is not allowed" };
@@ -1082,9 +1130,9 @@ static void ask_draw(av_menu *m, tg_ui *ui, uint32_t *px, const av_live *l) {
 }
 
 static void quick_draw(av_menu *m, tg_ui *ui, uint32_t *px, const av_live *l, const av_config *c) {
-    static const char *const name[TILES] = { "Scan", "Channel", "Mode", "ISO", "Shutter", "White Balance" };
+    static const char *const name[TILES] = { "Scan", "Channel", "Mode", "ISO", "Shutter", "White Balance", "Record" };
     char v[48], s[64];
-    static const int edge[TILES + 1] = { 130, 360, 600, 990, 1220, 1500, 1790 };   /* the mode's name is long */
+    static const int edge[TILES + 1] = { 130, 320, 540, 910, 1110, 1330, 1590, 1790 };   /* the mode's name is long */
     const int y = AV_BAR_Y + 56, h = 150;
     /* what the scan found, or what is going on, over the tiles */
     if (l->hunt) snprintf(s, sizeof s, "Looking for the VTX on %s\xe2\x80\xa6", ch_name(l, chan(l)));
@@ -1110,13 +1158,20 @@ static void quick_draw(av_menu *m, tg_ui *ui, uint32_t *px, const av_live *l, co
         else if (i == 2) {                                              /* another size and rate than the modes': as it is */
             const int at = edit ? m->pick : mode_now(m, l);
             snprintf(v, sizeof v, "%s", at >= 0 ? MODE[at].name : l->size && l->cam ? "Other" : "\xe2\x80\x94");
-        } else {
+        } else if (i == 6) snprintf(v, sizeof v, "%s", av_records(l) ? "Stop" : "Start");
+        else {
             const cell k = { NULL, K_SET, i == 3 ? AVS_ISO : i == 4 ? AVS_SHUTTER : AVS_WB };
             value_text(m, l, c, &k, edit ? m->pick : value_at(m, l, c, &k), v, sizeof v);
         }
         centred(ui, TG_FONT_STRONG, x, w, y + 66, v, edit ? ORANGE_HI : WHITE);
         if (i == 1) { snprintf(s, sizeof s, edit || !c->autoch ? "%d MHz" : "%d MHz  auto", ml_channels[edit ? m->pick : chan(l)].mhz); centred(ui, TG_FONT_SMALL, x, w, y + 108, s, SOFT); }
         else if (i == 0) centred(ui, TG_FONT_SMALL, x, w, y + 108, "Find the VTX", SOFT);
+        else if (i == 6) {
+            const int on = av_records(l), none = c->recdev != MLV_GOGGLES && l->tel && l->rec == 2;
+            if (on) snprintf(s, sizeof s, "%s", l->rec_vtx && l->rec_gog ? "VTX, goggles" : l->rec_gog ? "Goggles" : "VTX");
+            else snprintf(s, sizeof s, "%s", none ? "VTX: no card" : c->recdev == MLV_VTX ? "On the VTX" : c->recdev == MLV_GOGGLES ? "In the goggles" : "VTX, goggles");
+            centred(ui, TG_FONT_SMALL, x, w, y + 108, s, on ? RED : none ? AMBER : SOFT);
+        }
         else if (i == 2) {                                              /* the VTX's picture; the goggles' panel stays at 100 Hz */
             const int busy = !edit && (m->big_id || m->mode_q), size = edit ? MODE[m->pick].size : l->size, fps = edit ? MODE[m->pick].fps : l->cam, rate = edit ? rate_of(l, MODE[m->pick].quality) : rate_now(l, c);
             if (busy && l->hold && m->big_id) snprintf(s, sizeof s, "%dp %d fps in %d s", m->big_size, m->big_fps, l->hold);
@@ -1126,8 +1181,7 @@ static void quick_draw(av_menu *m, tg_ui *ui, uint32_t *px, const av_live *l, co
             centred(ui, TG_FONT_SMALL, x, w, y + 108, s, busy ? AMBER : edit ? size ? ORANGE : RED : SOFT);
         }
         else if (edit) centred(ui, TG_FONT_SMALL, x, w, y + 108, "press to keep", ORANGE);
-        else if (i == 5) centred(ui, TG_FONT_SMALL, x, w, y + 108, "VTX: not live", SOFT);
-        if (i && sel) { chevron(px, (float)(x + w) - 34, (float)y + 72, 1, edit ? ORANGE : SOFT); chevron(px, (float)(x + w) - 34, (float)y + 100, 0, edit ? ORANGE : SOFT); }
+        if (i && i != 6 && sel) { chevron(px, (float)(x + w) - 34, (float)y + 72, 1, edit ? ORANGE : SOFT); chevron(px, (float)(x + w) - 34, (float)y + 100, 0, edit ? ORANGE : SOFT); }
     }
     stroke(px, (float)edge[0], (float)(y + h) + 7, (float)edge[TILES], (float)(y + h) + 7, 5, ORANGE);
 }
@@ -1202,7 +1256,7 @@ void av_draw(av_menu *m, tg_ui *ui, const av_live *l, const av_config *c, const 
 
 /* ---- ml-status key=value ... ---- */
 void av_parse(av_live *l, const char *s) {
-    l->tel = 0; l->bind = 0; l->hold = 0; l->fresh = 0; l->two = 0; l->osd = 0;
+    l->tel = 0; l->rec = -1; l->bind = 0; l->hold = 0; l->fresh = 0; l->two = 0; l->osd = 0; l->rad = 0;
     while ((s = strchr(s, ' '))) {
         char k[12], v[16];
         s++;
@@ -1221,9 +1275,13 @@ void av_parse(av_live *l, const char *s) {
         else if (!strcmp(k, "level")) l->level = n;
         else if (!strcmp(k, "mv")) { l->mv = n; l->tel = 1; if (n > l->mv_top) l->mv_top = n; }
         else if (!strcmp(k, "temp")) l->temp = n;
+        else if (!strcmp(k, "amp")) l->amp = n;
+        else if (!strcmp(k, "chip")) { l->chip = n; l->rad = 1; }
         else if (!strcmp(k, "snr")) l->snr = n;
         else if (!strcmp(k, "standby")) l->standby = n;
         else if (!strcmp(k, "armed")) l->armed = n;
+        else if (!strcmp(k, "rec")) l->rec = n;
+        else if (!strcmp(k, "room")) l->room = n;
         else if (!strcmp(k, "vtx")) { if (strncmp(l->vtx, v, 8)) l->mv_top = l->mv; snprintf(l->vtx, sizeof l->vtx, "%.8s", v); }
         else if (!strcmp(k, "size")) l->size = n;
         else if (!strcmp(k, "cam")) l->cam = n;
@@ -1236,4 +1294,5 @@ void av_parse(av_live *l, const char *s) {
         else if (!strcmp(k, "new")) l->fresh = 1, snprintf(l->bound, sizeof l->bound, "%.8s", v);
         else if (!strcmp(k, "cmd")) (void)sscanf(v, "%d:%d", &l->cmd_id, &l->cmd_state);
     }
+    if (l->rad) l->heat = mlh_level(l->heat, l->amp, l->chip, &l->hot);      /* (else as it was: the session forgets it after a while) */
 }

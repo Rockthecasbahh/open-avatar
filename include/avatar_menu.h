@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include "tg_ui.h"
 #include "ml_channel.h"
+#include "ml_heat.h"
+#include "ml_rec.h"
 
 #define AV_FEED_Y  976              /* the feed row: AV_FEED_H lines of the whole width */
 #define AV_FEED_H  104
@@ -21,6 +23,10 @@ typedef struct {
     int     ok, kbps, fps, ms, dist, bars, level;
     int     mv, temp, snr, standby, armed; int tel;     /* the VTX's report; tel: there is one */
     int     mv_top;                                     /* the most it had since it is linked */
+    int     rec, room;              /* its recording as it says: 0 idle, 1 records, 2 no card or a full one, -1 not known; free on its card, tenths of a GB */
+    int     rec_vtx, rec_gog, rec_s;  /* the VTX, the goggles are recording (the session, ml_rec.h), for so many seconds */
+    char    say[48]; uint32_t say_tone;                 /* a word to the pilot for some seconds, in the feed row (the session) */
+    int     rad, amp, chip, heat, hot;                  /* the goggles' own radio: known; its amplifiers and its chip, C; MLH_*: fine, hot, land; the temperature that is said (ml_heat.h) */
     char    vtx[12];                /* its number, "" */
     int     size, cam;              /* 1080, 720; 60, 100 */
     int     mod;                    /* bits of a tone asked for now: 2, 4, 6; less than chosen while the signal is weak */
@@ -56,6 +62,7 @@ typedef struct {
     int antennas;                   /* 0 all four, 1 two */
     int osd;                        /* show the flight controller's OSD */
     int fcc, autoch;                /* the FCC channels and powers; the channel is chosen by itself */
+    int recdev, takeoff;            /* what records (MLV_*); arming starts and disarming stops it */
 } av_config;
 
 typedef struct {
@@ -63,6 +70,7 @@ typedef struct {
     void (*config)(const char *key, const char *value, int restart);  /* store a setting; restart: the receiver starts again with it */
     void (*channel)(int index);
     void (*scan)(int find);                                           /* find: call the VTX channel by channel, and stay where it answers; else how busy they are */
+    void (*record)(void);                                             /* starts, or stops what runs */
     void (*bind)(void);
     void (*bind_stop)(void);
     int  (*log_tail)(char *out, size_t n);                            /* the end of the session's log */
@@ -71,8 +79,8 @@ typedef struct {
 } av_host;
 
 /* the settings a VTX is sent. It never tells its values: shown is what was last sent from here and answered (a file for each VTX) */
-enum { AVS_SCENE, AVS_EV, AVS_SAT, AVS_SHARP, AVS_WB, AVS_ROTATE, AVS_RATIO, AVS_DNR3, AVS_SHUTTER, AVS_ISO, AVS_ISOMODE, AVS_DNR2, AVS_VTXREC, AVS_LOOP,
-       AVS_EIS, AVS_RECTIME, AVS_RSAT, AVS_RSHARP, AVS_FLICKER, AVS_POWER, AVS_STANDBY, AVS_SIZE, AVS_FPS, AVS_COUNT };
+enum { AVS_SCENE, AVS_EV, AVS_SAT, AVS_SHARP, AVS_WB, AVS_ROTATE, AVS_RATIO, AVS_DNR3, AVS_SHUTTER, AVS_ISO, AVS_ISOMODE, AVS_DNR2, AVS_RECSIZE, AVS_LOOP,
+       AVS_EIS, AVS_RECTIME, AVS_RSAT, AVS_RSHARP, AVS_FLICKER, AVS_POWER, AVS_STANDBY, AVS_SIZE, AVS_FPS, AVS_TYPE, AVS_COUNT };      /* (AVS_TYPE: which VTX it is, told by the user; not sent) */
 
 typedef struct {
     int     bind_ran; int64_t bound_at;       /* the bind page: a binding has begun since it was opened; when the VTX was bound */
@@ -87,6 +95,7 @@ typedef struct {
     int     mode_q;                           /* a mode under way: its bitrate, when the picture has its size and rate (index + 1) */
     int     big_id, big_size, big_fps; int64_t big_at, big_late;   /* a size or rate under way: the VTX may take it only 20 s later */
     int     was_hunt;
+    int64_t still;                            /* the VTX was told something that stops its picture for some seconds: until then that is no lost signal */
     /* camera settings are tried on the picture while they are being chosen: what the VTX is to have (option + 1, 0 nothing to do), from when; what it had */
     int     goal[AVS_COUNT]; int64_t due[AVS_COUNT]; int orig;
     /* values known for the VTX */

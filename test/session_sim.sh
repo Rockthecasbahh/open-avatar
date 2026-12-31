@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the real session for the PC and drives it: test/session_sim.c is the receiver, DJI's UI, the buttons and the user. Seven parts, each in a chroot of its own, at the same time.
+# Builds the real session for the PC and drives it: test/session_sim.c is the receiver, DJI's UI, the buttons and the user. Nine parts, each in a chroot of its own, at the same time.
 #   sudo TINKERGLASS=DIR bash test/session_sim.sh     Linux with /dev/uinput (modprobe uinput), as root: it mounts and makes devices, all in a folder of its own under /tmp
 # TINKERGLASS and CC as in test/run.sh. The programs must be static: CC="cc -static" by default.   SPDX-License-Identifier: AGPL-3.0-or-later
 set -e
@@ -24,7 +24,7 @@ P
 rm -rf $O/ui $O/assets; cp -r $T/device/lib/ui/font $O/ui; mkdir -p $O/assets; cp assets/*.tgf assets/logo_*.rgba $O/assets/
 cat > $O/run.sh <<'R'
 cd "$1"; base=$(mktemp -d /tmp/avsim.XXXXXX); mount -t tmpfs -o dev,exec,size=600m tmpfs $base; pids=""
-for n in 1 2 3 4 5 6 7; do
+for n in 1 2 3 4 5 6 7 8 9; do
   r=$base/$n; c=$r/vendor/tinkerglass/current
   mkdir -p $r/sim $r/dev/input $r/sys $r/proc $r/tmp $c/mods/avatar/bin $c/lib $r/data/tinkerglass/run/display $r/data/tinkerglass/config $r/data/tinkerglass/data
   cp -r ui $c/lib/ui; cp settings $c/; cp avatar_session $c/mods/avatar/bin/; cp sim $c/mods/avatar/bin/fpvos_view; cp -r assets $c/mods/avatar/assets; cp sim $r/sim/sim; chmod -R 755 $c $r/sim
@@ -32,9 +32,9 @@ for n in 1 2 3 4 5 6 7; do
   ( cd /; timeout 75 chroot $r /sim/sim $n > $r/out.txt 2>&1 ) & pids="$pids $!"
 done
 wait $pids
-for n in 1 2 3 4 5 6 7; do r=$base/$n; cat $r/out.txt; grep -q ' 0 wrong' $r/out.txt || { echo "--- session $n"; tail -25 $r/sim/session.out; echo "--- receiver $n"; cat $r/sim/receiver.log; }; umount $r/sys $r/proc; done
+for n in 1 2 3 4 5 6 7 8 9; do r=$base/$n; cat $r/out.txt; grep -q ' 0 wrong' $r/out.txt || { echo "--- session $n"; tail -25 $r/sim/session.out; echo "--- receiver $n"; cat $r/sim/receiver.log; }; umount $r/sys $r/proc; done
 grep -h 'menu: drawn' $base/*/sim/session.out | tail -3
-mkdir -p logs; for n in 1 2 3 4 5 6 7; do cp $base/$n/sim/session.out logs/$n.txt; done
+mkdir -p logs; for n in 1 2 3 4 5 6 7 8 9; do cp $base/$n/sim/session.out logs/$n.txt; done
 cd /; umount $base && rmdir $base
 R
 $ON $O/run.sh $O

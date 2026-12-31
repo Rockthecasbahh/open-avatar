@@ -29,9 +29,11 @@
 #include "../../include/fpvos_reply_loop.h"
 #include "../../include/fpvos_rx_gain.h"
 #include "../../include/fpvos_search.h"
+#include "../../include/fpvos_thermal.h"
 #include "../../include/fpvos_track.h"
 #include "../../include/fpvos_tx_sched.h"
 #include "../../include/fpvos_wide.h"
+#include "../../include/ml_heat.h"
 #include "../../include/ml_offset.h"
 
 #define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
@@ -58,6 +60,10 @@
 #define PMU_UNLOCK_REG      (PMU_BASE + 0x008u)
 #define PMU_UNLOCK_MAGIC    0x00736867u
 #define PMU_DSP_PLL_CTRL    (PMU_BASE + 0x020u)
+#define PMU_SARADC_CLK_EN   (PMU_BASE + 0x090u)
+#define PMU_SARADC_RST_SET  (PMU_BASE + 0x0b4u)
+#define PMU_SARADC_RST_CLR  (PMU_BASE + 0x0b8u)
+#define PMU_SARADC_BIT      (1u << 1)
 #define PMU_DSP_CLK_SEL     (PMU_BASE + 0x0fcu)
 #define PMU_DSP_CLK_DIV     (PMU_BASE + 0x114u)
 
@@ -162,6 +168,86 @@ static uint32_t g_ms_last_cyc, g_ms_rem_cyc, g_ms_now;
 static uint8_t  g_scratch[MAX_SHM_XFER];
 
 static uint32_t ap_now_ms(void);
+
+/* ---- How hot the radio is ----
+ * The chip's own converter reads two sensors at the amplifiers and five in the chip. The registers and the start are fpvOS's (ap_thermal_*, commit 69ee8f1 of bkleiner's tinkerglass-mod-fpvos,
+ * AGPL-3.0-or-later). Other than there the L1 core is told nothing and goes on transmitting whatever is read: the host gets the temperatures in a word of every slot and warns the pilot.
+ * Without this nobody knew: DJI's radio program, which reads them, is off during a session, and its last values stand still in the log. */
+#define SARADC_BASE         ((uint32_t)TG_S2DSP_SARADC_BASE)
+#define SARADC_PCLK_HZ      104000000u
+#define SARADC_EXT          (1u << 24)  /* +0x50: the scan of the outer channels is through */
+#define SARADC_TSEN         0x000f0000u /* and the chip's own sensors */
+#define HEAT_MS             200u
+#define HEAT_LOST           5u          /* looks without a new value: not known any more */
+static struct { uint32_t ok, ms, looks, old_amp, old_chip, say; int32_t amp[2], chip; } g_heat;
+
+static void heat_look(void) {
+    const uint32_t st = REG32(SARADC_BASE + 0x50u);
+    if ((st & SARADC_TSEN) == SARADC_TSEN) {
+        uint16_t v[FPVOS_SARADC_TSEN_COUNT];
+        for (uint32_t i = 0u; i < FPVOS_SARADC_TSEN_COUNT; i++) v[i] = (uint16_t)(S2_REG16(SARADC_BASE + 0x88u + 2u * i) & 0x3ffu);
+        REG32(SARADC_BASE + 0x54u) = SARADC_TSEN;
+        const int32_t d10 = fpvos_tsen_avg_d10(v);
+        g_heat.chip = d10 == FPVOS_THERM_FAULT_DIE_D10 ? MLH_NONE : (d10 + (d10 < 0 ? -5 : 5)) / 10;
+        g_heat.old_chip = 0u;
+    } else if (++g_heat.old_chip >= HEAT_LOST) g_heat.chip = MLH_NONE;
+    if (st & SARADC_EXT) {
+        for (uint32_t i = 0u; i < 2u; i++) {
+            const int32_t c = fpvos_ntc_raw_to_c((uint16_t)(S2_REG16(SARADC_BASE + 0x58u + 2u * (i ? FPVOS_SARADC_CH_PA1 : FPVOS_SARADC_CH_PA0)) & 0x3ffu));
+            g_heat.amp[i] = c == FPVOS_THERM_FAULT_PA_C ? MLH_NONE : c;
+        }
+        REG32(SARADC_BASE + 0x54u) = SARADC_EXT;
+        g_heat.old_amp = 0u;
+    } else if (++g_heat.old_amp >= HEAT_LOST) g_heat.amp[0] = g_heat.amp[1] = MLH_NONE;
+    g_heat.say = mlh_word(g_heat.amp[0], g_heat.amp[1], g_heat.chip, g_heat.looks++);
+}
+/* Before the USB comes up. It waits here, up to 0.1 s if the converter does not answer; the radio starts all the same then, and the host says that the heat is not known */
+static void heat_begin(void) {
+    const uint32_t cpm = g_cyc_per_ms ? g_cyc_per_ms : AP_CYC_PER_MS;
+    g_heat.amp[0] = g_heat.amp[1] = g_heat.chip = MLH_NONE;
+    REG32(PMU_UNLOCK_REG)     = PMU_UNLOCK_MAGIC;
+    REG32(PMU_SARADC_RST_SET) = PMU_SARADC_BIT;
+    REG32(PMU_SARADC_RST_CLR) = PMU_SARADC_BIT;
+    REG32(PMU_SARADC_CLK_EN)  = PMU_SARADC_BIT;
+    REG32(PMU_UNLOCK_REG)     = 0u;
+    cm7_dsb();
+    REG32(SARADC_BASE + 0xd0u) = 0x1000u | ((SARADC_PCLK_HZ / 3000000u) - 1u);      /* 3 MHz to calibrate, and its own reset */
+    REG32(SARADC_BASE + 0xd4u) |= 0x10u;
+    uint32_t t0 = cm7_cycles();
+    while ((REG32(SARADC_BASE + 0xd4u) & 0x10u) != 0u) if ((uint32_t)(cm7_cycles() - t0) >= 50u * cpm) return;
+    REG32(SARADC_BASE + 0xd4u) = 0u;
+    REG32(SARADC_BASE + 0x9cu) = 0x008100f1u;                                       /* the channels' timing, the power of the analog part, the factory's trim */
+    for (uint32_t i = 0u; i < 12u; i++) REG32(SARADC_BASE + 0x10u + i * 4u) = 0x00050001u;
+    for (uint32_t i = 0u; i < FPVOS_SARADC_TSEN_COUNT; i++) REG32(SARADC_BASE + 0x70u + i * 4u) = 0x025401c6u;
+    REG32(SARADC_BASE + 0x40u) = 0x00ffffaau;
+    REG32(SARADC_BASE + 0x84u) = 0x02ff0000u;
+    REG32(SARADC_BASE + 0xd8u) |= 0x05u;
+    const uint32_t trim = S2_REG8((uint32_t)TG_S2DSP_OTP_ADC_TRIM_ADDR) & 0x0fu;
+    if (trim) REG32(SARADC_BASE + 0xd8u) = (REG32(SARADC_BASE + 0xd8u) & ~0xf0000u) | trim << 16;
+    cm7_delay_cycles(cpm / 5u);
+    REG32(SARADC_BASE + 0x48u) |= SARADC_EXT;                                       /* one conversion calibrates it */
+    REG32(SARADC_BASE + 0xd4u) |= 0x08u;
+    REG32(SARADC_BASE + 0xdcu) |= 0x01u;
+    t0 = cm7_cycles();
+    while ((REG32(SARADC_BASE + 0x50u) & SARADC_EXT) == 0u) if ((uint32_t)(cm7_cycles() - t0) >= 20u * cpm) return;
+    REG32(SARADC_BASE + 0x54u) = SARADC_EXT;
+    REG32(SARADC_BASE + 0xdcu) |= 0x02u;
+    REG32(SARADC_BASE + 0xd0u) = 0x41000u | ((SARADC_PCLK_HZ / 600000u) - 1u);      /* 600 kHz: the chip's sensors by themselves, the others when asked */
+    REG32(SARADC_BASE + 0x44u) = 0x0fffu;
+    REG32(SARADC_BASE + 0x84u) = 0x02ff001fu;
+    REG32(SARADC_BASE + 0x48u) = SARADC_EXT | SARADC_TSEN;
+    REG32(SARADC_BASE + 0x54u) = SARADC_EXT | SARADC_TSEN;
+    REG32(SARADC_BASE + 0xdcu) |= 0x07u;
+    g_heat.ms = ap_now_ms();
+    g_heat.ok = 1u;
+}
+/* Never waits: takes what is ready and asks for the next */
+static void heat_poll(void) {
+    if (!g_heat.ok || (uint32_t)(ap_now_ms() - g_heat.ms) < HEAT_MS) return;
+    g_heat.ms = ap_now_ms();
+    heat_look();
+    REG32(SARADC_BASE + 0xdcu) |= 0x05u;
+}
 
 /* It takes a command when no reply of ours is on its way, so up to 2.6 ms later: who cannot wait looks for rsp_seq afterwards */
 /* Another channel while the stream runs (OP_ML 0x92): the order waits here until the beacon before the one named is out, then with the radio core until that burst
@@ -1444,7 +1530,7 @@ static void stream_tlm(uint32_t at) {
     tw[27] = FPVOS_SAY_REPORT(g_loop.last, g_loop.packet, g_loop.falls);
     tw[28] = g_rxg_tlm[2];
     tw[29] = g_rxg_tlm[3];
-    tw[30] = g_comb_tlm2;
+    tw[30] = g_heat.say;            /* (fpvOS has antennas 2 and 3 of its combining here) */
     tw[31] = g_ml_tries ? 0x4d4c0000u | (g_ml_tries & 0xffu) << 8 | (g_ml_why & 0xffu) : g_comb.excl; /* (no combining in ml-link) */
 }
 
@@ -4367,6 +4453,7 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
                g_usb.configured && idle_ms < 500u &&
                (continuous || (uint32_t)(ap_now_ms() - t_start) < max_ms)) {
             (void)s2_dwc3_poll(&g_usb);
+            heat_poll();
             /* While decoding one order a turn: a quarter of a beacon is copied in ~0.4 ms, and eight at once held the rows up by 1.3-1.9 ms
              * in every burst that was lost (live, 2026-12-28) */
             if (duplex && !(g_ml.on && g_ml_wide && mlx_behind())) (void)duplex_poll(g_ml.on && g_ml.dec ? (g_ml_pkts ? g_ml_pkts : 1u) : 8u);
@@ -4587,12 +4674,14 @@ int main(void) {
     cm7_dwt_init();
     ap_calibrate_clock();
     g_ms_last_cyc = cm7_cycles();
+    heat_begin();
 
     (void)s2_dwc3_init(&g_usb, S2_DWC3_DMA_POOL_BASE);
 
     for (;;) {
         (void)s2_dwc3_poll(&g_usb);
         (void)ap_now_ms();
+        heat_poll();
 
         if (g_usb.configured) {
             if (!g_usb.ep1_out_busy && !g_usb.ep1_out_done) {

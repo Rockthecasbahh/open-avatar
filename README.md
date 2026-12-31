@@ -58,15 +58,15 @@ Nothing is written to DJI's system partition. tinkerglass lives beside DJI's sof
 
 1. Switch the goggles on and connect them to the computer over USB.
    On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once: install it with [Zadig](https://zadig.akeo.ie).
-2. Open the official web app, **[tinkerglass.org/app](https://tinkerglass.org/app/)**, in Chrome or Edge, and click **Connect**.
+2. Restart the goggles if you tried a mod on them "until restart" before. Then open the web app on tinkerglass's own development site, **[dev.tinkerglass.org/app](https://dev.tinkerglass.org/app/)**, in Chrome or Edge, and click **Connect**. The normal site, [tinkerglass.org/app](https://tinkerglass.org/app/), can only install tinkerglass's own mods so far.
 3. On goggles without tinkerglass, install a first selection of mods. This brings the core that every mod needs.
 4. In the Overview open **More**, switch on **Developer mode**, and tick **Show and install untrusted mods**. The tick lasts for this visit only. "Untrusted" means that the tinkerglass project has not reviewed the mod, and that is the case here.
 5. Go to **Mods**, **Add or remove mods**, and add open-avatar in one of two ways:
-   - paste the address of this repository: `https://github.com/Rockthecasbahh/open-avatar`
-   - or choose the file `tinkerglass-mod.zip` from the [releases](https://github.com/Rockthecasbahh/open-avatar/releases).
-6. **Preview**, then **Try** (until the goggles are switched off) or **Install** (stays).
+   - choose the file `tinkerglass-mod.zip` from the [releases](https://github.com/Rockthecasbahh/open-avatar/releases) under **Add Mod from ZIP file**
+   - or paste the address of this repository: `https://github.com/Rockthecasbahh/open-avatar`
+6. **Review** shows what changes, **Install** installs it. It stays on the goggles until you remove it in the same place.
 
-If your web app has no **Add or remove mods**, its build does not include the marketplace yet. Use the way below.
+If you see no way to add a ZIP file or a repository, you are on the normal site, or the tick from step 4 is missing.
 
 open-avatar and the [fpvOS mod](https://github.com/bkleiner/tinkerglass-mod-fpvos) both take over the radio chip and exclude each other: remove that one first.
 
@@ -110,7 +110,7 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 
 | You do | What happens |
 | --- | --- |
-| Joystick up | Quick bar: scan, channel, mode, ISO, shutter, white balance |
+| Joystick up | Quick bar: scan, channel, mode, ISO, shutter, white balance, record |
 | Press the joystick | Full menu: channels and BIND, settings for camera, display, recording and device, the log |
 | Hold Back for 1.5 s, or choose another aircraft | Leaves open-avatar and gives the radio back to DJI |
 
@@ -121,6 +121,7 @@ Open-avatar saves every VTX you bind and is meant to recognise it from then on. 
 - **FCC mode** is off at first: four channels (5735, 5770, 5805, 5839 MHz) and 25 mW. Switched on, it offers 5660, 5695, 5878 and 5914 MHz too, and more power. Switch it on only where your rules allow it.
 - **Betaflight OSD** shows by itself when the flight controller sends one (MSP DisplayPort, HD layout).
 - **The row under the picture** shows battery, bitrate, latency, VTX status, distance, channel and signal. *SIGNAL LOST* appears there when the link is gone.
+- **Heat.** Open-avatar measures the temperature of the goggles' own radio and warns when it gets hot, and to land when it is critical. It never cuts the signal and never lowers the power for it.
 
 ### Automatic channel
 
@@ -149,9 +150,20 @@ Two things change the power by themselves:
 
 Open-avatar does **not** raise or lower the power with the signal's strength. The power you set is the power it flies with.
 
+### Recording
+
+The VTX records its camera on its own card, the goggles record what you see on theirs. **Settings**, **Record Set**, **REC Device** chooses one or both.
+
+- **Arming starts the recording, disarming stops it.** **Takeoff REC** switches that off.
+- By hand: joystick up, **Record**, or the goggles' record button. It stops and starts a recording in between, too.
+- **VTX REC** sets the resolution and the frame rate together, as the stock receiver does. Tell the goggles once which **VTX Model** you have: they offer only what it can record. A Moonlight goes up to 4K at 60.
+- **The goggles record only while no computer is connected to them.** With one connected, DJI's software gives it the goggles' memory card.
+
+Which VTX records what, and how to help with other models: [docs/recording.md](docs/recording.md).
+
 ## What was achieved so far, and what was tested
 
-**On air**, on a bench at a few metres and at low power, with one pair of Goggles 3 and two Moonlight VTXs. The longest run took 17 minutes, all of it at the full rate.
+**On air**, on a bench at a few metres and at low power, with one pair of Goggles 3 and two Moonlight VTXs. The longest run took 19 minutes.
 
 | | Result |
 | --- | --- |
@@ -159,6 +171,8 @@ Open-avatar does **not** raise or lower the power with the signal's strength. Th
 | Picture | 1080p60 on the goggles' panel, which stays at 100 Hz, with all four antennas combined |
 | Video bitrate | 47 Mbps in the 40 MHz mode on 5839 MHz, up to 46 on 5695, 5735, 5770 and 5878 MHz. 5805 MHz was less steady, about 30 Mbps on average |
 | A long run | 17 minutes at 1080p with 47 Mbps: 99.94 of 100 blocks of video read without a fault, the link never lost. The VTX reached 65 °C |
+| A run with interference | 19 minutes at 1080p with 46 Mbps: 99.5 of 100 blocks of video read without a fault, the link never lost, 32 ms from camera to panel. The goggles changed the channel by themselves eight times and called off three more changes. The VTX reached 78 °C, the goggles' radio 57 °C |
+| Recording in the VTX | started by arming: the Moonlight said that it records after 0.9 s; the stop on disarming was answered within half a second |
 | Latency, camera to panel | 32 ms at 1080p, 34 ms at 720p, both at the full rate |
 | Change of channel in the running picture | two runs with five changes each: all ten held the link, and the picture was back after 0.02 s or less. In a run between the two, one change went wrong and cost 7 s of picture; that is mended |
 | Automatic change of channel | the picture was back after 0.01 to 0.05 s |
@@ -185,23 +199,25 @@ Open-avatar does **not** raise or lower the power with the signal's strength. Th
 | **Two antennas may stay turned down after strong interference.** Seen once. | Leave open-avatar and open it again |
 | **The latency swings between 29 and 38 ms** at 100 pictures a second, once in about 13 seconds, because the panel and the camera do not run at quite the same rate. | |
 | **5805 MHz is less steady** than the other channels at 50 Mbps: about 30 Mbps in our tests. | Use another channel |
-| **White balance does nothing.** The Moonlight takes the setting but does not change its picture. We want to do it in the goggles instead. | |
+| **White balance is not settled.** In an earlier measurement the Moonlight took the setting and did not change its picture; in the latest test the picture followed it live. What makes the difference is not known yet. | |
+| **No recording in the goggles while a computer is connected to them.** DJI's software gives it the memory card then. | Unplug the USB cable. The VTX records all the same |
 
 ## What's still untested
 
 - **Flying.** Range, obstacles, movement, interference from other pilots, failsafe.
-- Runs longer than 17 minutes.
+- Runs longer than 19 minutes.
 - 5660 and 5914 MHz, and power levels above 700 mW.
-- Recording, in the VTX and in the goggles, during a session.
+- Recording in the goggles during a session, and what it costs in heat and smoothness.
+- Changing the size of the VTX's recording, and stopping and starting it by hand while armed.
 - Standby Mode's change to full power when the aircraft is armed.
 - Installing this repository through the web app. So far it was always built and pushed from a PC.
 - Any other VTX than the Moonlight, any other goggles, any other firmware.
 
 ## Next steps
 
-1. **Onboard recording:** its settings in the goggles' menu, and starting, stopping and using the recordings.
+1. **Recording:** prove the goggles' own recorder and all sizes of the VTX's, then play them back in the goggles.
 2. Hold the link through short obstacles, and use weak signals fully.
-3. White balance, done in the goggles.
+3. White balance: find out when the VTX follows it.
 4. A steady picture where the air is busy.
 5. Range and movement, on the ground first.
 6. Other Avatar VTXs, with help from people who own them.
