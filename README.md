@@ -54,21 +54,63 @@ The setting is called 50 Mbps. The Moonlight fills it with 47 Mbps of video; the
 
 Nothing is written to DJI's system partition. tinkerglass lives beside DJI's software and falls back to the stock menu when something fails.
 
-### With the official tinkerglass web app
+### With tinkerglass's web app
 
-1. Switch the goggles on and connect them to the computer over USB.
-   On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once: install it with [Zadig](https://zadig.akeo.ie).
-2. Restart the goggles if you tried a mod on them "until restart" before. Then open the web app on tinkerglass's own development site, **[dev.tinkerglass.org/app](https://dev.tinkerglass.org/app/)**, in Chrome or Edge, and click **Connect**. The normal site, [tinkerglass.org/app](https://tinkerglass.org/app/), can only install tinkerglass's own mods so far.
-3. On goggles without tinkerglass, install a first selection of mods. This brings the core that every mod needs.
-4. In the Overview open **More**, switch on **Developer mode**, and tick **Show and install untrusted mods**. The tick lasts for this visit only. "Untrusted" means that the tinkerglass project has not reviewed the mod, and that is the case here.
-5. Go to **Mods**, **Add or remove mods**, and add open-avatar in one of two ways:
-   - choose the file `tinkerglass-mod.zip` from the [releases](https://github.com/Rockthecasbahh/open-avatar/releases) under **Add Mod from ZIP file**
-   - or paste the address of this repository: `https://github.com/Rockthecasbahh/open-avatar`
-6. **Review** shows what changes, **Install** installs it. It stays on the goggles until you remove it in the same place.
+Use the **development site, [dev.tinkerglass.org/app](https://dev.tinkerglass.org/app/)**. The normal site, tinkerglass.org/app, looks almost the same and has a Developer mode too, but it cannot install mods from outside. On the right site, a bar at the top says *Development build*.
 
-If you see no way to add a ZIP file or a repository, you are on the normal site, or the tick from step 4 is missing.
+**Before you start**
 
-Open-avatar and the [fpvOS mod](https://github.com/OpenOFDM/tinkerglass-mod-fpvos) can be installed together, and each has its own row in Select Aircraft. Only one of them can use the radio at a time: choosing the other row ends the running session, and choosing it once more starts the new one.
+- Download `tinkerglass-mod.zip` from the [releases](https://github.com/Rockthecasbahh/open-avatar/releases). Do not unpack it.
+- On Windows, the goggles' *BULK Interface (Interface 4)* needs the WinUSB driver once: install it with [Zadig](https://zadig.akeo.ie).
+- If you tried a mod "until restart" before, restart the goggles.
+
+**1. Connect**
+
+1. Switch the goggles on, wait for their menu, and plug them into the computer.
+2. Close every other tab with tinkerglass. Only one can use the goggles' USB connection.
+3. Open the development site in Chrome, Edge or a similar browser, click **Connect** and choose the goggles.
+
+**2. Bring tinkerglass up to date.** What you see depends on the goggles:
+
+| The page shows | What to do |
+| --- | --- |
+| **Update the goggles first** | Click **Update**, then **Review**, then **Install**, and leave the selected mods as they are. Until this is done, the page offers nothing else: no *More*, no *Developer mode*, no ZIP file. |
+| A page to install mods, because tinkerglass is not on the goggles yet | Choose the mods you want, then **Review** and **Install** |
+| The tabs **Mods**, **Logs** and **More** | Nothing, go on |
+
+It is done when the tabs **Mods**, **Logs** and **More** are there.
+
+**3. Allow mods from outside**
+
+1. Open the tab **More** and switch on **Developer mode**. A card called *Developer* appears below it.
+2. In that card, tick **Show and install untrusted mods**. "Untrusted" means that the tinkerglass project has not reviewed the mod, and that is the case here.
+
+Do not reload the page from here on: the tick would be gone.
+
+**4. Install open-avatar**
+
+1. Open the tab **Mods** and click **Add or remove mods**.
+2. Scroll down, past the list, to **Add Mod from ZIP file** and choose the ZIP file you downloaded.
+3. Click **Review**. It shows what changes. Then click **Install**.
+4. Wait until the tabs are back. **OPEN AVATAR** is then in the goggles' Select Aircraft menu, at the end of the list. It can take ten seconds to appear after a start.
+
+Open-avatar stays on the goggles until you remove it in the same place. To have it after a restart as well, *Start at power-on* has to be on, on the page's overview.
+
+**When something is missing**
+
+| What you see | Why |
+| --- | --- |
+| No *More* tab | The update from part 2 is not done yet |
+| No *Show and install untrusted mods* | You are on the normal site, or Developer mode is off |
+| No *Add Mod from ZIP file* | The tick is missing. It goes away when the page is reloaded |
+| *Update the goggles first*, although it worked last time | The development site has changed since. Do part 2 again; your settings stay |
+| *avatar conflicts with fpvos* | The ZIP file is from an older release, which could not be installed beside fpvOS |
+
+**Together with fpvOS**
+
+Open-avatar and the [fpvOS mod](https://github.com/OpenOFDM/tinkerglass-mod-fpvos) can be installed together. With the tick from part 3, fpvOS is at the end of the list under *Add or remove mods*, below *Untrusted*: choose it there, and open-avatar as a ZIP file, before you click **Review**.
+
+Each has its own row in Select Aircraft. Only one of them can use the radio at a time: choosing the other row ends the running session, and choosing it once more starts the new one.
 
 ### Build it without the web app
 
