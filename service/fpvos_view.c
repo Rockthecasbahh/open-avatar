@@ -35,6 +35,7 @@
 #include "tg_fpvos_contract.h"
 #include "video_out.h"
 #include "panel_out.h"
+#include "radio_fpvos.h"
 
 volatile sig_atomic_t g_stop = 0;
 
@@ -290,6 +291,7 @@ int main(int argc, char **argv) {
     const int stock = !strcmp(cmd, "stock");
     if (stock || !strcmp(cmd, "ml-link")) {
         const char *why = NULL;
+        if (stock && radio_fpvos(fpvos_run_root())) return fpvos_radio_stock() == 0 ? 0 : 1;   /* nothing to put back: fpvOS will */
         if (fpvos_radio_claim(&why) != 0) {
             fprintf(stderr, "fpvos_view: %s\n", why);
             return 1;

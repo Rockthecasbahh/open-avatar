@@ -68,7 +68,7 @@ Nothing is written to DJI's system partition. tinkerglass lives beside DJI's sof
 
 If you see no way to add a ZIP file or a repository, you are on the normal site, or the tick from step 4 is missing.
 
-open-avatar and the [fpvOS mod](https://github.com/bkleiner/tinkerglass-mod-fpvos) both take over the radio chip and exclude each other: remove that one first.
+Open-avatar and the [fpvOS mod](https://github.com/OpenOFDM/tinkerglass-mod-fpvos) can be installed together, and each has its own row in Select Aircraft. Only one of them can use the radio at a time: choosing the other row ends the running session, and choosing it once more starts the new one.
 
 ### Build it without the web app
 
@@ -168,7 +168,7 @@ Which VTX records what, and how to help with other models: [docs/recording.md](d
 | | Result |
 | --- | --- |
 | Link without a VRX | The goggles call the VTX, link with it, and hold the link in both directions |
-| Picture | 1080p60 on the goggles' panel, which stays at 100 Hz, with all four antennas combined |
+| Picture | 1080p60 on the goggles' panel, which runs at 100 Hz, with all four antennas combined |
 | Video bitrate | 47 Mbps in the 40 MHz mode on 5839 MHz, up to 46 on 5695, 5735, 5770 and 5878 MHz. 5805 MHz was less steady, about 30 Mbps on average |
 | A long run | 17 minutes at 1080p with 47 Mbps: 99.94 of 100 blocks of video read without a fault, the link never lost. The VTX reached 65 °C |
 | A run with interference | 19 minutes at 1080p with 46 Mbps: 99.5 of 100 blocks of video read without a fault, the link never lost, 32 ms from camera to panel. The goggles changed the channel by themselves eight times and called off three more changes. The VTX reached 78 °C, the goggles' radio 57 °C |
@@ -211,6 +211,7 @@ Which VTX records what, and how to help with other models: [docs/recording.md](d
 - Changing the size of the VTX's recording, and stopping and starting it by hand while armed.
 - Standby Mode's change to full power when the aircraft is armed.
 - Installing this repository through the web app. So far it was always built and pushed from a PC.
+- Open-avatar and fpvOS installed together. On a PC the two were checked with fpvOS 0.1.0: installing, the two rows, and handing over the radio.
 - Any other VTX than the Moonlight, any other goggles, any other firmware.
 
 ## Next steps

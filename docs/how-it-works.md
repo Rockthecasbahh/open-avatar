@@ -27,7 +27,7 @@ The radio's programs live in its memory only. Leaving open-avatar loads DJI's ow
 1. The goggles call the VTX every 7.16 ms (6.97 ms at 40 MHz). The VTX answers with a burst of four banks of 24 rows.
 2. The DSP turns each row into soft values while the next one is still arriving.
 3. The main processor's cores correct the errors (LDPC, rate 1/2) and put the H.265 stream back together. This is the largest piece of work at 50 Mbps.
-4. The goggles' hardware decoder makes the picture, and it goes to the panel, which stays at 100 Hz.
+4. The goggles' hardware decoder makes the picture, and it goes to the panel, which runs at 100 Hz. DJI's software sometimes leaves the panel at 60 Hz; then open-avatar sets it to 100 Hz for the session and puts the old rate back afterwards.
 
 ## Keeping the link
 

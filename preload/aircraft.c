@@ -13,8 +13,12 @@
  * During a session the row has the tick. DJI's menu drops a press on the ticked row, so the getter answers "none" while a
  * press is looked at: FPVOS can open the list, and the aircraft DJI's UI still has can end the session.
  *
- * What was there is called through, whatever it is. Put in after the rows of the Analog mod (at once) and OpenOFDM
- * (3 s), so theirs come before this one and their presses pass through here.
+ * What was there is called through, whatever it is. Put in after the rows of the Analog mod (at once), OpenOFDM (3 s)
+ * and fpvOS (6 s), so theirs come before this one and their presses pass through here. That matters: fpvOS does not know
+ * us, and would take the radio from a running session. And two mods must not change the same table at the same time.
+ *
+ * A press on this row while fpvOS runs ends fpvOS's session, as a press on any other row does. Press again when DJI's radio
+ * is back.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -35,6 +39,7 @@
 #include "tg.h"
 #include "fpvos_session.h"
 #include "osd.h"
+#include "radio_fpvos.h"
 #include "tg_fpvos_contract.h"
 #include "tg_request.h"
 
@@ -42,7 +47,7 @@
 #define SET_GOT_FROM_VMT 0x2bb80    /* the setter's GOT slot, relative to the tile class vtable */
 #define SLOT_SIZE 11
 #define SLOT_AT   12
-#define SETTLE_MS 6000              /* after libew_gls.so: the other mods' rows come first */
+#define SETTLE_MS 9000              /* after libew_gls.so: the other mods' rows come first */
 #define UAV_INDEX 0x230             /* DuStatusMenuUavSwitchDataSource: the current aircraft's row */
 
 /* MxBindableMenuItemData */
@@ -80,6 +85,7 @@ static ew_syms_t g_ew;
 static int g_row = -1;              /* the index of the FPVOS row last handed to the menu */
 static int g_stock_rows;
 static char g_launch[192], g_lock[256], g_leave[256];
+static char g_run_root[200] = TG_PATH_RUN;
 
 #define NOTE(lvl, ...) do { if (H) TG_LOG(H, lvl, __VA_ARGS__); } while (0)
 
@@ -192,6 +198,12 @@ static void hook_set(void *self, int index)
 {
     const int on = fpvos_lock_held(g_lock);
     if (g_row >= 0 && index == g_row) {
+        if (!on && radio_fpvos(g_run_root)) {
+            /* The row DJI's UI still has: fpvOS's setter ends its session and closes the menu; to DJI's own it is no change */
+            NOTE(TG_INFO, "OPEN AVATAR: fpvOS has the radio and ends first");
+            g_ew.set(self, *(int32_t *)((char *)self + UAV_INDEX));
+            return;
+        }
         if (!on && launch("avatar --start\n") != 0) {
             NOTE(TG_WARN, "OPEN AVATAR pressed, but the launch request cannot be written");
             return;

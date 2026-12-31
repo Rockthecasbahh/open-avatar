@@ -4,6 +4,8 @@
  *   an armed O4 aircraft   run/fpvos/flying exists while there is one, and the session does not take the radio
  *   a session was killed   run/fpvos/radio without its lock: starts `fpvos_view stock`, which puts DJI's firmware back
  *
+ *                          unless fpvOS has the radio by now: it does that itself when it ends
+ *
  *   DJI's UI               told whether a session runs (stock_osd.c, record.c)
  *
  * After entry.c of the Analog mod and of OpenOFDM.
@@ -23,6 +25,7 @@
 
 #include "fpvos_session.h"
 #include "osd.h"
+#include "radio_fpvos.h"
 #include "tg_fpvos_contract.h"
 #include "tg_status.h"
 
@@ -78,6 +81,11 @@ static void restore_step(const char *radio, const char *lock) {
     if (fpvos_lock_held(lock)) return;
     if (read_text(radio, mark, sizeof mark) != 0 || read_text("/proc/sys/kernel/random/boot_id", boot, sizeof boot) != 0) return;
     if (strcmp(mark, boot) != 0) { /* the goggles were restarted since, and with them the radio */
+        (void)unlink(radio);
+        return;
+    }
+    if (radio_fpvos(TG_PATH_RUN)) {
+        TG_LOG(H, TG_INFO, "a session was ended by fpvOS, which has the radio now");
         (void)unlink(radio);
         return;
     }

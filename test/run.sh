@@ -19,5 +19,6 @@ if [ -f "$T/device/lib/ui/ui.c" ]; then
   one menu_render -Wno-unused-parameter -Wno-misleading-indentation $UI test/menu_render.c avatar_menu.c "$T"/device/lib/ui/*.c "$T/device/runtime/common/tgc.c" -ldl &&
     { $RUN env TG_ROOT="$O" TG_RUN_ROOT="$O" AV_LOG="$O/log.txt" AV_ASSETS=assets TG_UI_FONTS=assets "$O/menu_render" "$O/screens" > "$O/menu.txt" 2>&1 || bad=1; tail -n 1 "$O/menu.txt"; }
   one examples -Wno-unused-parameter -Wno-misleading-indentation $UI test/examples.c avatar_menu.c "$T"/device/lib/ui/*.c "$T/device/runtime/common/tgc.c" -ldl && { mkdir -p "$O/example_screens"; $RUN env TG_ROOT="$O" TG_RUN_ROOT="$O" AV_ASSETS=assets TG_UI_FONTS=assets "$O/examples" "$O/example_screens" || bad=1; }
+  for n in aircraft_test radio_test; do one $n $UI -Igen test/$n.c -ldl && { $RUN "$O/$n" > "$O/$n.txt" 2>&1 || bad=1; tail -n 1 "$O/$n.txt"; grep WRONG "$O/$n.txt"; }; done
 else echo "menu_render: left out (no tinkerglass in $T; set TINKERGLASS)"; fi
 [ $bad = 0 ] && echo "all right" || echo "NOT all right"; exit $bad

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -342,6 +343,15 @@ int main(int argc, char **argv) {
         unlink("/sim/card"); conf("rec_device=VTX\n"); run_for(2500); touch("/sim/armed"); run_for(4500); check(has("/sim/session.out", "No card in the VTX, or it is full"), "no card: said"); unlink("/sim/armed"); run_for(1500); check(COUNT(STOP) == 5, "and stopped all the same");
         touch("/sim/card"); touch("/sim/awake"); run_for(800); touch(A "rec_press"); check(BY(START, 6, 2000) >= 0, "started by hand on the ground"); run_for(1500);
         hold_back(1700); check(gone(6000, &st) && WEXITSTATUS(st) == 0 && COUNT(STOP) == 6, "Back held: the VTX stops recording before the session ends");
+    } else if (part == 10) {                                            /* the fpvOS mod beside us: it holds its lock while it has the radio */
+        mkdir(RUN "/fpvos", 0755); const int fd = open(RUN "/fpvos/view.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        run_for(3600); check(runs() == 1 && !has(SEEN, "run stock"), "fpvOS is installed and does not run: our session goes on");
+        flock(fd, LOCK_EX | LOCK_NB); const int64_t t = ms(); const int g = gone(4000, &st);
+        check(g && WEXITSTATUS(st) == 0, "fpvOS takes the radio: our session has ended after %d ms", (int)(ms() - t));
+        check(has("/sim/session.out", "fpvOS takes the radio") && has(SEEN, "ended") && runs() == 1, "said in the log; the receiver was told to stop and not started again");
+        session(); check(gone(9000, &st) && WEXITSTATUS(st) == 1 && runs() == 1 && has("/sim/session.out", "not started: fpvOS has the radio"), "fpvOS runs: not started, and said");
+        flock(fd, LOCK_UN); session(); check(wait_runs(2, 6000), "fpvOS has ended: it starts"); run_for(3000);
+        hold_back(1700); check(gone(6000, &st) && WEXITSTATUS(st) == 0, "Back held: ended"); close(fd);
     } else if (part == 7) {                                             /* the FCC mode, on and off; the channel chosen by itself */
         run_for(3600); const char *r = last_run();
         check(strstr(r, "--fcc") && strstr(r, "--mhz=5917") && strstr(r, "--scan=5663,5698,5738,5773,5808,5842,5881,5917") && strstr(r, "--pick-channel"), "FCC on: all eight listened to, 5914 the one before:%.120s", r + 3);

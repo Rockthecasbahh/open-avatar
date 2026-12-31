@@ -23,6 +23,7 @@
 #include "fpvos_view_internal.h"
 #include "fpvos_channels.h"
 #include "fpvos_width.h"
+#include "radio_fpvos.h"
 #include "tg_contract.h"
 #include "tg_fpvos_contract.h"
 #include "tg_status.h"
@@ -49,6 +50,7 @@ int fpvos_radio_claim(const char **why) {
     snprintf(path, sizeof path, "%s/%s", fpvos_run_root(), TG_FPVOS_OPEN_OFDM_LOCK);
     if (fpvos_lock_held(TG_PATH_ANALOG_DIR "/" TG_FPVOS_ANALOG_LOCK)) { *why = "Analog has the radio"; return -1; }
     if (fpvos_lock_held(path)) { *why = "OpenOFDM has the radio"; return -1; }
+    if (radio_fpvos(fpvos_run_root())) { *why = "fpvOS has the radio"; return -1; }
     snprintf(path, sizeof path, "%s/%s", fpvos_run_root(), TG_FPVOS_RAVEN_LOCK);
     if (fpvos_lock_held(path) || fpvos_lock_held(TG_FPVOS_RAVEN_STANDALONE_LOCK)) { *why = "Raven has the radio"; return -1; }
     if (fpvos_run_file(path, sizeof path, TG_FPVOS_FLYING_FILE) != 0) return -1;
@@ -95,7 +97,8 @@ int fpvos_radio_load(const s2_load_plan *plan, const volatile int *stop) {
 
 int fpvos_radio_stock(void) {
     char path[320];
-    if (s2_radio_stock(1) != 0) return -1;
+    if (radio_fpvos(fpvos_run_root())) printf("fpvOS has the radio now: it is left alone\n"); /* fpvOS puts DJI's firmware back when it ends */
+    else if (s2_radio_stock(1) != 0) return -1;
     if (fpvos_run_file(path, sizeof path, TG_FPVOS_RADIO_FILE) == 0) (void)unlink(path);
     return 0;
 }

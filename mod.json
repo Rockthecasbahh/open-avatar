@@ -7,7 +7,7 @@
   "sdk": "^1.0.0",
   "id": "avatar",
   "name": "open-avatar",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "summary": "Unofficial open source video receiver for DJI Goggles 3: Walksnail Avatar (Moonlight) on the goggles' own radio.",
   "description": "Experimental. OPEN AVATAR is one more aircraft in Select Aircraft: choosing it stops DJI's radio, tunes the goggles' own antennas to the Avatar VTX and shows its video. Holding Back, or choosing another aircraft, gives the radio back to DJI's firmware, also after a crash. The joystick pushed up opens a quick bar, pressed the menu, after the Avatar VRX's: channels and scan, binding a new VTX, the VTX's camera, power and recording, and the mod's own settings. Built on fpvOS's mod for the Goggles 3 (Benedikt Kleiner and contributors). Goggles 3 with firmware 01.00.1600 only.",
   "authors": [
@@ -40,7 +40,8 @@
     "restarts the goggles' O4 radio with a Moonlight receive program in its RAM while a session runs, and with DJI's firmware afterwards, also after a crash",
     "transmits on 5.8 GHz while a session runs: the beacon the VTX needs to send its video, and the settings chosen in the menu, which the VTX keeps",
     "measures how hot the goggles' radio is during a session, says in the feed row when it gets hot and over the picture to land when it is critical (80 °C at the amplifiers, 90 °C in the chip); it does not stop or weaken the link by itself",
-    "does not start while Analog or OpenOFDM has the radio, or while an O4 aircraft is armed",
+    "does not start while Analog, OpenOFDM or fpvOS has the radio, or while an O4 aircraft is armed; ends when fpvOS takes the radio",
+    "sets the panel to DJI's own default of 100 Hz while a session runs, if DJI's software has left it at another rate, and puts that rate back at its end",
     "shows the video on the goggles' video plane, and over it the link's numbers and, if asked for, the session's log (core.display's overlay card)",
     "takes the joystick's press and its push up during a session, for its menu (core.display's lease)",
     "keeps the bound VTX's number and the values sent to each VTX in its data folder",
@@ -317,8 +318,5 @@
         "file": "avatar.log"
       }
     ]
-  },
-  "conflicts": {
-    "fpvos": "*"
   }
 }

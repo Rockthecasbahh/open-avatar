@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include "avatar_menu.h"
+#include "radio_fpvos.h"
 #include "tg_contract.h"
 #include "tg_popup.h"
 #include "tg_status.h"
@@ -1102,6 +1103,7 @@ int main(int argc, char **argv) {
     path_in(lock, sizeof lock, g_root, "open_ofdm/view.lock");
     if (lock_held(TG_PATH_ANALOG_DIR "/service.lock")) why = "Analog has the radio";
     else if (lock_held(lock)) why = "OpenOFDM has the radio";
+    else if (radio_fpvos(g_root)) why = "fpvOS has the radio";
     path_in(lock, sizeof lock, g_run, "flying");
     if (!why && access(lock, F_OK) == 0) why = "An O4 aircraft is armed";
     (void)leave_asked();                        /* a stale request: not for this session */
@@ -1136,7 +1138,24 @@ int main(int argc, char **argv) {
     pid_t child = 0;
     int64_t t_run = 0, next_draw = 0, next_logs = 0, next_cfg = 0, next_bat = 0, stop_at = 0, hello_at = 0, ask_at = 0;
     const int64_t end = dry_secs > 0 ? g_t0 + (int64_t)dry_secs * 1000 : INT64_MAX;   /* (tests) */
+    int taken = 0;                                              /* fpvOS has the radio now */
+    int64_t next_other = 0;
     for (;;) {
+        /* fpvOS was started from its own page: it does not know us and loads the radio anew within a second. Two that want it would put each other out by turns, so the later wish counts */
+        if (!stop_at && mono_ms() >= next_other) {
+            next_other = mono_ms() + 200;
+            if (radio_fpvos(g_root)) {
+                taken = 1;
+                logf_("leaving: fpvOS takes the radio");
+                event("Leaving: fpvOS takes the radio");
+                D.state = "Leaving"; D.tone = TG_UI_DOT_AMBER;
+                popup_close();
+                if (!child) break;
+                kill(child, SIGINT);
+                stop_at = mono_ms();
+                next_draw = next_logs = 0;
+            }
+        }
         if (!child && !stop_at) {
             t_run = mono_ms();
             have = 0;
@@ -1268,12 +1287,12 @@ int main(int argc, char **argv) {
     const int back = stock();
     D.state = back ? "Radio NOT restored" : D.why[0] && !stop_at ? "Failed" : "Off";
     D.tone = back || (D.why[0] && !stop_at) ? TG_UI_DOT_RED : TG_UI_DOT_GREY;
-    event(back ? "DJI's radio NOT restored: restart the goggles" : "DJI's radio is back");
+    event(back ? "DJI's radio NOT restored: restart the goggles" : taken ? "fpvOS has the radio" : "DJI's radio is back");
     home();
     feed_flag(0);
     overlay_off();
     if (back) message_for("DJI's radio is NOT back: restart the goggles", 8000);
-    else if (!stop_at) { char t[128]; snprintf(t, sizeof t, "open-avatar ended: %.90s", D.why[0] ? D.why : "the receiver stopped"); message_for(t, 5000); }
+    else if (!stop_at && !taken) { char t[128]; snprintf(t, sizeof t, "open-avatar ended: %.90s", D.why[0] ? D.why : "the receiver stopped"); message_for(t, 5000); }
     if (O.ui) tg_ui_close(O.ui);
     lease_give();
     save_all();
