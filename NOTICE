@@ -11,6 +11,9 @@ instead of the AR8030's. Files whose names begin with ml_ or avatar, and
 dsp/moonlight/, were added; the others were changed where needed. The notice of
 tinkerglass-mod-fpvos is kept below, followed by tinkerglass's.
 
+Modified January 2027 for offline Goggles N3 diagnostics: read-only menu,
+shared signal-loss handling, local video playback and display tests.
+
 Not affiliated with, authorized, or endorsed by DJI, Walksnail, Caddx, Artosyn
 or Betaflight. Their names are trademarks of their owners.
 

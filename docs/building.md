@@ -2,6 +2,9 @@
 
 For open-avatar, the unofficial open source video receiver for DJI Goggles 3.
 
+For Goggles N3 see the separate [offline menu and video tests](n3.md).
+They do not build a receiver.
+
 ## The mod
 
 tinkerglass builds it. Put this repository into a tinkerglass checkout as `mods-external/avatar`, or point `tg` at it:

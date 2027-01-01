@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include "avatar_menu.h"
+#include "avatar_loss.h"
 #include "radio_fpvos.h"
 #include "tg_contract.h"
 #include "tg_popup.h"
@@ -600,17 +601,10 @@ static void heat_look(int64_t now) {
  * and Avatar looks for an unplugged VTX on another channel first (the warning came 6 s late, rehearsal 2026-12-29) */
 static int g_moving;                            /* it is being taken to another channel */
 static void lost_look(int64_t now, int away) {
-    static int64_t since, last, busy;           /* the picture is there since; was there last; we were at it last */
-    static int back;                            /* the picture has come back from the change under way */
-    const int there = !strcmp(L.link, "video") && L.gap >= 0 && L.gap < 500, was = L.lost, change = L.to_size || L.wide == 3 || now < M.still;
-    if (away || L.hunt || L.scanning || (L.bind >= AV_BIND_WAIT && L.bind < AV_BIND_OK)) since = busy = 0;                    /* it counts anew */
-    if (!change) back = 0;
-    else if (there && now - last > 500) back = 1, busy = 0;
-    if ((change && !back) || (g_moving && L.wide != 1)) busy = now;
+    static av_loss loss;
+    const int was = L.lost;
+    const int there = av_loss_step(&loss, &L, &M, now, away, g_moving);
     g_moving = 0;
-    if (there) { if (!since || now - last > 2000) since = now; last = now; }
-    if (there || !since || (!was && (last - since < 2000 || (busy && now - busy < 6000)))) L.lost = 0;
-    else L.lost = (int)((now - last) / 1000) + 1;
     if (!was && L.lost) { logf_("the VTX's signal is lost: warning shown"); event("The VTX's signal is lost"); }
     else if (was && !L.lost) logf_("the warning is gone after %d s%s", was - 1, there ? ": the picture is back" : "");
 }

@@ -824,6 +824,11 @@ static int menu_key(av_menu *m, const av_host *h, const av_live *l, const av_con
         break;
     }
     case TG_UI_OK:
+        /* A view-only host has neither commands nor live device information. */
+        if (!h->order && (k->kind != K_PAGE || !PAGE[k->arg].rows)) {
+            note(m, "Offline preview - navigation only", AMBER, now + 3500);
+            break;
+        }
         switch (k->kind) {
         case K_NONE:
             note(m, k->arg == WHY_RACE ? "This VTX has no race mode" : k->arg == WHY_FORMAT ? "Not from here: format the card in a computer" : k->arg == WHY_H264 ? "H.264: the VTX has no other" : k->arg == WHY_COLOR ? "Standard: the VTX has no other" : "Not available on the Goggles 3", OFF, now + 3500);
