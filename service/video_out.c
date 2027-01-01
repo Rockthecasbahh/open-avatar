@@ -32,9 +32,13 @@
 #include <unistd.h>
 
 #include "fpvos_enlarge.h"
+#ifdef AVATAR_N3_PLAYER
+#include "player.h"
+#else
 #include "fpvos_pace.h"
 #include "fpvos_panel.h"
 #include "panel_out.h"
+#endif
 #include "tg_contract.h"
 
 /* VC8000D / DUSS HAL descriptor layout (zv902 fw 01.00.1600) */
@@ -171,10 +175,16 @@ struct fpvos_video_out {
     void *big_frame[N_BIG_BUFS], *big_va[N_BIG_BUFS];
     int big_busy[N_BIG_BUFS];
 
+#ifdef AVATAR_N3_PLAYER
+    int acquired;
+    atomic_uint decoder_us[AV_MAX_FRAMES];
+#else
     /* the panel locked to the camera; under mu but for `panel`, which is the refresh thread's */
     panel_out panel;
     int panel_known, follow;
+#endif
     uint32_t held_for, stays[5]; /* refreshes the picture on the panel has had; how many had 1, 2, 3, 4, more. Under mu */
+#ifndef AVATAR_N3_PLAYER
     uint64_t noted; uint32_t missed, late_n; double late_most; /* the last refresh seen; fpvos_video_handover() */
     int paced; fpvos_pace even; /* the panel at its own rate, the pictures at the camera's pace (fpvos_pace.h) */
     double lead;
@@ -184,6 +194,7 @@ struct fpvos_video_out {
     uint32_t captured_n;
     struct { void *fb; uint64_t pts, ready; double capture; } waiting[N_WAITING]; /* oldest first */
     int waiting_n;
+#endif
     atomic_int stop;
     atomic_uint decoded, pushed, skipped, errors;
     atomic_uint early;    /* skipped before the display got them */
@@ -342,6 +353,7 @@ static int give_frame_to_vdec(fpvos_video_out *v, void *fb) {
     return H.decstrm(v->vdec, req);
 }
 
+#ifndef AVATAR_N3_PLAYER
 /* The way of a picture through the decoder leads over six threads: ours that hands it over, three of DJI's decoder library (one hears when a picture is done), one of its display's, ours that gives the picture's
  * memory back. Together they need a few per cent of a core, but as ordinary threads they stood behind the error correction's three and all of DJI's programs: with a picture every
  * 16.7 ms and 45 Mbit/s the pictures waited 20 to 160 ms (live 2026-12-29). After the radio's thread (3), before the error correction (1) */
@@ -378,9 +390,12 @@ static void decoder_first(void) {
     if (looks > 1) fprintf(stderr, " (looked %d times)\n", looks);
 }
 
+#endif
 static void *return_worker(void *arg) {
     fpvos_video_out *v = arg;
+#ifndef AVATAR_N3_PLAYER
     fpvos_video_first();
+#endif
     for (;;) {
         pthread_mutex_lock(&v->mu);
         while (v->ret_n == 0 && !atomic_load(&v->stop)) pthread_cond_wait(&v->ret_cv, &v->mu);
@@ -392,6 +407,12 @@ static void *return_worker(void *arg) {
         pthread_mutex_unlock(&v->mu);
         if (give_frame_to_vdec(v, fb) != 0) atomic_fetch_add(&v->errors, 1);
     }
+#ifdef AVATAR_N3_PLAYER
+    pthread_mutex_lock(&v->mu);
+    v->helpers--;
+    pthread_cond_broadcast(&v->big_cv);
+    pthread_mutex_unlock(&v->mu);
+#endif
     return NULL;
 }
 
@@ -401,12 +422,14 @@ static void note_refresh(fpvos_video_out *v, uint64_t now) {
     const uint32_t n = v->ready_n;
     v->ready_n = 0u;
     uint32_t passed = 1u;       /* refreshes since the last one seen: the thread may have been late for some */
+#ifndef AVATAR_N3_PLAYER
     if (v->paced && v->noted && now > v->noted) {
         passed = (uint32_t)((double)(now - v->noted) / v->even.period + 0.5);
         passed = passed < 1u ? 1u : passed > 100u ? 100u : passed;
         v->missed += passed - 1u;
     }
     v->noted = now;
+#endif
     if (n == 0u) { v->held_for += passed; return; }
     if (v->held_for) v->held_for += passed - 1u;
     if (v->held_for) v->stays[v->held_for > 5u ? 4 : v->held_for - 1u]++;
@@ -484,13 +507,19 @@ static void show_picture(fpvos_video_out *v, void *desc, uint64_t pts, uint64_t 
     for (int i = 0; i < 32; i++) {
         if (!v->held[i].fb) { slot = i; break; }
     }
+#ifdef AVATAR_N3_PLAYER
+    uint32_t seq = atomic_load(&v->pushed);
+#else
     uint32_t seq = atomic_fetch_add(&v->pushed, 1);
+#endif
     if (slot >= 0) {
         v->held[slot].fb = desc;
         v->held[slot].seq = seq;
+#ifndef AVATAR_N3_PLAYER
         v->ready_n++;
         v->ready_pts = pts;
         v->ready_us = now;
+#endif
     }
     pthread_mutex_unlock(&v->mu);
 
@@ -502,16 +531,68 @@ static void show_picture(fpvos_video_out *v, void *desc, uint64_t pts, uint64_t 
         }
         atomic_fetch_add(&v->errors, 1);
         release_shown(v, desc);
+#ifdef AVATAR_N3_PLAYER
+    } else {
+        pthread_mutex_lock(&v->mu);
+        v->ready_n++;
+        v->ready_pts = pts;
+        v->ready_us = now;
+        atomic_fetch_add(&v->pushed, 1);
+        pthread_mutex_unlock(&v->mu);
+#endif
     }
 }
 
 /* It came too late, or too early after the one before */
 static void never_shown(fpvos_video_out *v, void *fb) {
+#ifndef AVATAR_N3_PLAYER
     atomic_fetch_add(&v->pushed, 1);
+#endif
     atomic_fetch_add(&v->early, 1);
     release_shown(v, fb);
 }
 
+#ifdef AVATAR_N3_PLAYER
+/* N3: measure the native refresh only. Never open a panel controller, change
+ * the clock, or derive a display frequency from the compressed stream. */
+static void *refresh_worker(void *arg) {
+    fpvos_video_out *v = arg;
+    while (!atomic_load(&v->stop)) {
+        if (H.wait_sync(v->disp)) {
+            atomic_fetch_add(&v->errors, 1);
+            break;
+        }
+        pthread_mutex_lock(&v->mu);
+        note_refresh(v, mono_us());
+        pthread_mutex_unlock(&v->mu);
+    }
+    pthread_mutex_lock(&v->mu);
+    v->helpers--;
+    pthread_cond_broadcast(&v->big_cv);
+    pthread_mutex_unlock(&v->mu);
+    return NULL;
+}
+
+static void picture_ready(fpvos_video_out *v, void *fb, uint64_t pts, uint64_t now) {
+    pthread_mutex_lock(&v->mu);
+    if (atomic_load(&v->stop)) { pthread_mutex_unlock(&v->mu); return; }
+    ++v->helpers;
+    pthread_mutex_unlock(&v->mu);
+    show_picture(v, fb, pts, now);
+    pthread_mutex_lock(&v->mu);
+    --v->helpers;
+    pthread_cond_broadcast(&v->big_cv);
+    pthread_mutex_unlock(&v->mu);
+}
+
+unsigned avatar_before_display(const fpvos_video_out *v) {
+    return atomic_load(&v->early);
+}
+
+unsigned avatar_decode_us(const fpvos_video_out *v, unsigned index) {
+    return index < AV_MAX_FRAMES ? atomic_load(&v->decoder_us[index]) : 0;
+}
+#else
 /* ---- the panel locked to the camera (fpvos_panel.h) ---- */
 #define PUSH_LEAD_US 500.0 /* a picture is handed over this long before its refresh */
 /* With fpvos_video_pace() earlier: live, with the radio's threads at work, 13 of 100 refreshes a second were missed with 0.5 ms (2026-12-28) */
@@ -755,6 +836,7 @@ int fpvos_video_panel_reset(void) {
     return r ? 1 : 0;
 }
 
+#endif
 /* Where on the panel a picture of this size goes: the middle */
 static int place(fpvos_video_out *v, int w, int h) {
     disp_blend_t b = {
@@ -772,7 +854,9 @@ static int place(fpvos_video_out *v, int w, int h) {
 
 static void *enlarge_worker(void *arg) {
     fpvos_video_out *v = arg;
+#ifndef AVATAR_N3_PLAYER
     fpvos_video_first();        /* one more on the way of a picture (go_first()), with 720p only: until 0.8.0 an ordinary thread, and at 100 pictures a second half of them were overtaken here (live 2026-12-29) */
+#endif
     int failed = 0;
     pthread_mutex_lock(&v->mu);
     while (!atomic_load(&v->stop)) {
@@ -787,7 +871,9 @@ static void *enlarge_worker(void *arg) {
         v->big_busy[b] = 1;
         pthread_mutex_unlock(&v->mu);
         const uint64_t pts = U64(from, FRM_PTS);
+#ifndef AVATAR_N3_PLAYER
         const int was = failed;
+#endif
         if (!failed) failed = v->enlarge.n == v->big_limit ? -1 : fpvos_enlarge_picture(&v->enlarge, v->big_frame[b], from);
         if (atomic_load(&v->stop)) { /* the display may be closed */
             pthread_mutex_lock(&v->mu);
@@ -797,12 +883,18 @@ static void *enlarge_worker(void *arg) {
             queue_frame_return(v, from);
             picture_ready(v, v->big_frame[b], pts, mono_us());
         } else { /* as it is, in the middle */
+#ifdef AVATAR_N3_PLAYER
+            atomic_fetch_add(&v->errors, 1);
+            release_shown(v, v->big_frame[b]);
+            queue_frame_return(v, from);
+#else
             if (!was) {
                 fprintf(stderr, "video_out: the 2D engine fails (%d), the picture stays small\n", failed);
                 (void)place(v, v->w, v->h);
             }
             release_shown(v, v->big_frame[b]);
             picture_ready(v, from, pts, mono_us());
+#endif
         }
         pthread_mutex_lock(&v->mu);
     }
@@ -816,17 +908,32 @@ static int cb_frame_full(void *user, void *desc) {
     fpvos_video_out *v = user;
     const uint64_t now = mono_us();
     const int whole = U32(desc, FRM_VALID_A) != 0 && U32(desc, FRM_VALID_B) != 0;
+#ifdef AVATAR_N3_PLAYER
+    if (atomic_load(&v->stop)) return 0;
+#endif
     if ((!whole && U64(desc, FRM_PTS) == 0) || atomic_load(&v->stop)) { /* an empty buffer coming back */
         queue_frame_return(v, desc);
         return 0;
     }
     if (whole) {
+#ifdef AVATAR_N3_PLAYER
+        unsigned index = atomic_fetch_add(&v->decoded, 1);
+        if (index < AV_MAX_FRAMES && U64(desc, FRM_PTS) && U64(desc, FRM_PTS) <= now)
+            atomic_store(&v->decoder_us[index], (unsigned)(now - U64(desc, FRM_PTS)));
+#else
         atomic_fetch_add(&v->decoded, 1);
+#endif
     } else {
+#ifdef AVATAR_N3_PLAYER
+        atomic_fetch_add(&v->errors, 1);
+        queue_frame_return(v, desc);
+        return 0;
+#else
         /* A picture with damage: the decoder leaves the plane sizes out. Show it all the same, the
          * stream repairs itself by intra refresh and has no regular keyframes to wait for. */
         U32(desc, FRM_VALID_A) = (uint32_t)(v->stride * v->h);
         U32(desc, FRM_VALID_B) = (uint32_t)(v->stride * v->h / 2);
+#endif
     }
 
     if (!v->big) {
@@ -883,13 +990,19 @@ static int start_helper(fpvos_video_out *v, void *(*run)(void *)) {
     return r;
 }
 
+#ifdef AVATAR_N3_PLAYER
+fpvos_video_out *avatar_video_open(int codec, int width, int height, int hide_gui, avatar_wait stop, void *ctx) {
+#else
 fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui) {
+#endif
     if (width <= 0 || height <= 0 || hal_load_once() < 0) return NULL;
     fpvos_video_out *v = calloc(1, sizeof *v);
     if (!v) return NULL;
 
     v->hide_fd = -1;
+#ifndef AVATAR_N3_PLAYER
     v->panel.guard = -1;
+#endif
     v->plane = PLANE_VIDEO0;
     v->w = width;
     v->h = height;
@@ -898,11 +1011,22 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
     pthread_cond_init(&v->ret_cv, NULL);
     pthread_cond_init(&v->big_cv, NULL);
     atomic_init(&v->stop, 0);
+#ifdef AVATAR_N3_PLAYER
+    v->big_limit = UINT32_MAX;
+#else
     const char *limit = getenv("FPVOS_ENLARGE"); /* bench: so many pictures, then as if the engine failed; 0: none */
     v->big_limit = limit ? (uint32_t)strtoul(limit, NULL, 0) : UINT32_MAX;
+#endif
     v->big = width == FPVOS_ENLARGE_FROM_W && height == FPVOS_ENLARGE_FROM_H && v->big_limit && fpvos_enlarge_open(&v->enlarge, g_hal_lib) == 0;
     const int show_w = v->big ? FPVOS_ENLARGE_TO_W : width, show_h = v->big ? FPVOS_ENLARGE_TO_H : height;
 
+#ifdef AVATAR_N3_PLAYER
+    if (!H.wait_sync || (height == 720 && !v->big)) {
+        fprintf(stderr, "video_out: missing native vsync or 720p scaler\n");
+        goto fail;
+    }
+    if (stop(ctx, 0)) goto fail;
+#endif
     if (hide_gui) {
         v->hide_fd = gui_hide_begin();
         if (v->hide_fd < 0) {
@@ -912,11 +1036,17 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
     }
 
     uint32_t zero = 0;
-    int tries = 0, held = 0;
     if (H.device_open("/dev/dji_display", &zero, &v->disp_dev) != 0 || H.display_open(v->disp_dev, &v->disp, 0) != 0) {
         fprintf(stderr, "video_out: cannot open the display\n");
         goto fail;
     }
+#ifdef AVATAR_N3_PLAYER
+    /* A busy plane is a veto, not an invitation to wait out another viewer. */
+    if (stop(ctx, 0) || H.aquire_plane(v->disp, ACQUIRE_MODE, &v->plane)) goto fail;
+    v->acquired = 1;
+    if (stop(ctx, 0)) goto fail;
+#else
+    int tries = 0, held = 0;
     /* The screen shown before may still hold the plane (live, 2026-12-28: a session without a picture until it was started again): asked for again, up to 3 s */
     while ((held = H.aquire_plane(v->disp, ACQUIRE_MODE, &v->plane) != 0) && tries < 60) { tries++; usleep(50000); }
     if (tries) printf("video_out: VIDEO0 plane %s after %d ms\n", held ? "NOT free" : "free", 50 * tries);
@@ -924,14 +1054,16 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
         fprintf(stderr, "video_out: cannot acquire VIDEO0 plane\n");
         goto fail;
     }
-
+#endif
     if (place(v, show_w, show_h) != 0 ||
         H.reg_pop_cb(v->disp, v->plane, on_disp_pop, v) != 0) {
         fprintf(stderr, "video_out: VIDEO0 blending/callback setup failed\n");
         goto fail;
     }
 
+#ifndef AVATAR_N3_PLAYER
     v->panel_known = panel_out_open(&v->panel, g_hal_lib, v->disp) == 0;
+#endif
 
     if (H.device_open("/dev/ion0", &zero, &v->ion) != 0 ||
         H.device_start(v->ion, &zero) != 0) {
@@ -948,6 +1080,13 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
     oc.frame_full_cb = (void *)(uintptr_t)cb_frame_full;
     oc.error_cb = (void *)(uintptr_t)cb_error;
     for (int i = 0; i < 4; i++) oc.user[i] = v;
+#ifdef AVATAR_N3_PLAYER
+    /* Display setup and the descriptor scan can outlast the UI heartbeat. */
+    if (!avatar_decoder_idle() || stop(ctx, 0)) {
+        fprintf(stderr, "video_out: decoder or UI lease unavailable\n");
+        goto fail;
+    }
+#endif
     if (H.device_open("/dev/vdec0", &oc, &v->vdec) != 0) {
         fprintf(stderr, "video_out: /dev/vdec0 open failed\n");
         goto fail;
@@ -998,10 +1137,18 @@ fpvos_video_out *fpvos_video_open(int codec, int width, int height, int hide_gui
     for (int i = 0; i < N_FRAME_BUFS; i++) {
         if (give_frame_to_vdec(v, v->frame[i]) != 0) goto fail;
     }
+#ifdef AVATAR_N3_PLAYER
+    if (start_helper(v, return_worker)) goto fail;
+#else
     if (pthread_create(&v->ret_thread, NULL, return_worker, v) != 0) goto fail;
     v->ret_started = 1;
+#endif
     if (v->big && start_helper(v, enlarge_worker) != 0) goto fail;
+#ifdef AVATAR_N3_PLAYER
+    if (start_helper(v, refresh_worker) != 0) goto fail;
+#else
     if (H.wait_sync) (void)start_helper(v, refresh_worker);
+#endif
     return v;
 
 fail:
@@ -1062,6 +1209,13 @@ static void video_close(fpvos_video_out *v, int all) {
     else if (v->enlarge.n)
         printf("video_out: %u pictures enlarged: %.2f ms on average, %.2f at worst\n", v->enlarge.n, (double)v->enlarge.us_sum / v->enlarge.n / 1e3, v->enlarge.us_worst / 1e3);
 
+#ifdef AVATAR_N3_PLAYER
+    /* As in tg_ui: display_close can crash in a process which initialized
+     * the HAL. No restart in process: keep callback storage until exit. */
+    (void)all;
+    if (!hangs && v->acquired) (void)H.release_plane(v->disp, v->plane);
+    gui_hide_end(v->hide_fd);
+#else
     if (v->ret_started) pthread_join(v->ret_thread, NULL);
     if (v->disp) {
         (void)H.release_plane(v->disp, v->plane);
@@ -1089,15 +1243,18 @@ static void video_close(fpvos_video_out *v, int all) {
     pthread_cond_destroy(&v->big_cv);
     pthread_mutex_destroy(&v->mu);
     free(v);
+#endif
 }
 
 void fpvos_video_close(fpvos_video_out *v) { video_close(v, 0); }
 
+#ifndef AVATAR_N3_PLAYER
 fpvos_video_out *fpvos_video_again(fpvos_video_out *v, int codec, int width, int height, int hide_gui) {
     video_close(v, 1);
     return fpvos_video_open(codec, width, height, hide_gui);
 }
 
+#endif
 void fpvos_video_stats(const fpvos_video_out *v, uint32_t *decoded,
                        uint32_t *pushed, uint32_t *skipped, uint32_t *errors) {
     if (!v) return;
