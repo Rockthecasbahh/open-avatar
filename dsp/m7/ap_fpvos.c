@@ -19,11 +19,13 @@
 #include "s2/s2_cm7.h"
 #include "s2/s2_dwc3.h"
 
+#define FPVOS_COMB_FN static __attribute__((minsize, unused))   /* (once a burst; this memory is nearly full) */
 #define FPVOS_RATE_BARE
 #include "../../include/fpvos_again.h"
 #include "../../include/fpvos_bend.h"
 #include "../../include/fpvos_combine.h"
 #include "../../include/ml_weigh.h"
+#include "../../include/ml_joint.h"
 #include "../../include/fpvos_l1c_lite.h"
 #include "../../include/fpvos_peek.h"
 #include "../../include/fpvos_reply_loop.h"
@@ -485,14 +487,15 @@ static void sched_hb(void) {
     SCHED->heartbeat++;
 }
 
-static uint32_t g_ml_wide_req, g_ml_wide;   /* OP_ML 0x90, before the mode: a1 bit 0: the VTX sends 40 MHz (50 Mbit/s) and ml_burst4w.bin is staged, bit 1: the bench's still ring; this stream's */
+static uint32_t g_ml_wide_req, g_ml_wide;   /* OP_ML 0x90, before the mode, ml_burst4w.bin staged, the host corrects: a1 bit 0: the VTX sends 40 MHz (50 Mbit/s), bit 2: 20 MHz; bit 1: the bench's still ring. 0: 20 MHz, corrected on the DSP (ml_burst4.bin); this stream's */
+#define ML_40          (g_ml_wide & 1u)
 static int sched_slot_write_chk(uint32_t addr, uint32_t len, uint32_t wait_ms) {
     struct fpvos_sched *sc = SCHED;
     if ((addr & 3u) != 0u || (len & 3u) != 0u || len == 0u) return 0;
     /* the wide links' program, whose constants the DSP reads when it goes over to it: the air unit's symbol 0 */
     if (addr >= (uint32_t)TG_S2DSP_DSP_BURST_BASE && addr < (uint32_t)TG_S2DSP_DSP_BURST_CELLS_BASE &&
         len <= (uint32_t)TG_S2DSP_DSP_BURST_CELLS_BASE - addr) return 1;
-    if ((g_ml_wide & 3u) == 3u && addr >= IQ_RING_BASE && len <= 716800u && addr - IQ_RING_BASE <= 716800u - len) return 1; /* the bench's still ring */
+    if ((g_ml_wide & 2u) && addr >= IQ_RING_BASE && len <= 716800u && addr - IQ_RING_BASE <= 716800u - len) return 1; /* the bench's still ring */
     for (uint32_t k = 0u; k < 2u; k++) {
         uint32_t b = sc->slot[k].addr;
         if (b < TXDFE_WIN_MIN || b + TX_BUF_MAX_BYTES > TXDFE_WIN_END) continue;
@@ -1394,6 +1397,7 @@ static int32_t  g_ml_step;                 /* 0: ML_STEP */
 static uint32_t g_ml_raw_left, g_ml_raw_i, g_ml_raw_long; /* raw windows still to send; the next one's number; mode 2 */
 static uint32_t g_ml_cap_lost;              /* the captures are of cycles whose bank 0 could not be read (OP_ML 0x84, a1 bit 31) */
 static uint32_t g_ml_cap_left, g_ml_cap_bank, g_ml_cap_ant, g_ml_cap_i, g_ml_cap_skip;
+static uint32_t g_ml_part, g_ml_way;        /* OP_ML 0x8F bits 6-7: one scale for all pairs of a burst (ml_part.h): 0 no, 1 yes, 2 by turns, a burst each; this burst's */
 static uint32_t g_ml_weigh;                 /* OP_ML 0x8F bits 2-4: MLW_*, how the antennas are weighed (ml_weigh.h) */
 static uint32_t g_ml_slot_next;
 static uint32_t g_ml_ant;
@@ -1406,7 +1410,8 @@ static uint32_t g_ml_noalign;              /* OP_ML 0x8F bit 1: the rows' place 
 static uint32_t g_ml_rb_left, g_ml_rb_row, g_ml_rb_skip, g_ml_rb_pair;
 static uint32_t g_ml_dm_q[8], g_ml_dm_n;
 static uint32_t g_ml_margin;                /* OP_ML 0x88 */
-static uint32_t g_ml_gain_req;              /* OP_ML 0x89 */
+static uint32_t g_ml_gain_req, g_ml_gain_new; /* OP_ML 0x89; asked for */
+static uint32_t g_ml_floor0;                /* OP_ML 0x94, tests: weak pairs are measured against the fixed limit, as until 0.8.7 (the DSP's cell for the quietest pair, ml_bank.c mb_believed(), is held at 0) */
 #define ML_HELD 42u                        /* 0.3 s */
 static uint32_t g_ml_nobody;                /* bit 1 (bench): no cycle counts as the VTX's; with bit 0: 128 do, 128 do not, over and over */
 static uint32_t g_ml_force;                 /* OP_ML 0x8E bit 0 (bench): every cycle is worked through, a VTX or not: its load without one */
@@ -1426,15 +1431,47 @@ static uint32_t g_ml_keep[ML_KEEP], g_ml_keep_upc, g_ml_kept, g_ml_norestore;   
 static int32_t  g_ml_shift;                 /* OP_ML 0x8A: the row windows moved by this many samples */
 static uint32_t g_ml_anew, g_ml_edge[2];    /* at 40 MHz: the place and the carrier are to be found anew; how much alike the guard's two edges were in the last cycle */
 #define ML_LAG_REF     106         /* the lag at which the windows sit right without a shift (sweeps 2026-12-26: good from lag+7 to lag+23 relative to 90, best ~+15) */     /* DSP memory dumps asked for (OP_ML 0x87) */   /* readbacks still to send; the even row; cycles counted */                   /* the antennas used (OP_ML 0x85): 0 both, 1 + n antenna n alone */            /* the slot the next ml_fill() writes: idle for the whole cycle */ /* whole-bank captures still to send, which bank, antenna (2: alternating), done */
-#define ML_ROWS_N      (g_ml_wide ? 98u : 50u)     /* rows of a burst */
+#define ML_ROWS_N      (ML_40 ? 98u : 50u)     /* rows of a burst */
 static uint32_t g_ml_tries, g_ml_why, g_ml_retry_bb; /* Moonlight mode: switches tried, why the last one failed (ml_on()), when */
 static uint32_t g_ml_fails, g_ml_rearm, g_ml_still;  /* failed in a row; captures set going again at once; what stood still the last time (ml_still()) */
 static uint32_t g_ml_sick;                           /* bench, OP_ML 0x91 bits 8, 9: the capture of four antennas, of two, counts as one that gives nothing */
 static uint32_t g_wide, g_wide_want, g_wide_part, g_wide_bb, g_wide_lpf, g_wide_four, g_wide_four_want, g_wide_at[2];
 
 static uint32_t wide_parts(void) { return g_wide_four ? WIDE_PARTS4 : WIDE_PARTS; }
+/* Bench (DUPLEX_OP_WIDE | WIDE_LOUD, a1 = gain step | power / 16 << 8): a snapshot of four antennas is kept only once one of them hears something so loud, 0.6 ms of it after that and 0.4 before;
+ * or after 120 ms, whatever there is. For somebody else's short packets: a Wi-Fi beacon comes every 102.4 ms for 0.3 ms */
+#define WIDE_LOUD           16u
+#define WIDE_SMALL          __attribute__((noinline, minsize))
+static uint32_t g_wide_loud, g_wide_hit, g_wide_hit_at, g_wide_t0;
+static WIDE_SMALL uint32_t wide_level(uint32_t w) {     /* the loudest antenna's power without its offset, 32 samples in 2.9 us */
+    uint32_t most = 0u;
+    for (uint32_t a = 0u; a < 4u; a++) {
+        int32_t si = 0, sq = 0; uint32_t p = 0u;
+        for (uint32_t k = 0u; k < 32u; k++) {
+            const uint32_t v = REG32(IQ_RING_BASE + a * DOOR2_LANE_STRIDE + (w - 16u - 4u * k) % DOOR2_RING_WORDS * 4u);
+            const int32_t i = (int16_t)(v & 0xffffu), q = (int16_t)(v >> 16);
+            si += i; sq += q; p += (uint32_t)(i * i + q * q) >> 5;
+        }
+        si /= 32; sq /= 32;
+        const uint32_t o = (uint32_t)(si * si + sq * sq);
+        if (p > o && p - o > most) most = p - o;
+    }
+    return most;
+}
+/* 1: go on waiting */
+static WIDE_SMALL uint32_t wide_waits(uint32_t w) {
+    if (!g_wide_loud) return 0u;
+    if (g_wide_hit) return w - g_wide_hit_at < 26880u;
+    const volatile struct fpvos_l1c_mbox *mb = (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+    const uint32_t t = bb_now();
+    do {                                         /* 2 ms without a gap, then the main loop's turn */
+        w = REG32(DOOR2_WR_CNT) - mb->door2_wr0;
+        if (wide_level(w) > g_wide_loud >> 8 << 4) { g_wide_hit = 1u; g_wide_hit_at = w; return 1u; }
+    } while (bb_since(t) < 2u * 122880u);
+    return ++g_wide_t0 < 60u;
+}
 
-static uint32_t wide_next(uint32_t base, uint32_t *end_bb28) {
+static WIDE_SMALL uint32_t wide_next(uint32_t base, uint32_t *end_bb28) {
     const volatile struct fpvos_l1c_mbox *mb =
         (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
     const uint32_t parts = wide_parts();
@@ -1444,11 +1481,14 @@ static uint32_t wide_next(uint32_t base, uint32_t *end_bb28) {
         if (l1c_lite_rpc(FPVOS_L1C_CMD_SET_RATE, rate, ants, 0u) != FPVOS_L1C_OK) return 0u;
         if (g_wide_lpf && l1c_lite_rpc(FPVOS_L1C_CMD_SET_LPF, g_wide_lpf, 0u, 0u) != FPVOS_L1C_OK) return 0u;
         if ((g_wide_four == WIDE_QUAD) != (mb->door2_en != 0u)) return 0u; /* not the capture that was asked for */
+        if (g_wide_loud) (void)l1c_lite_rpc(FPVOS_L1C_CMD_SET_GAIN_STEPS, 0x0fu, (g_wide_loud & 0xffu) * 0x01010101u, 0u);
+        g_wide_t0 = g_wide_hit = 0u;
         g_wide_part++;
     }
     if (g_wide_part > parts && g_wide_four == WIDE_QUAD) {
         /* twice round, so that nothing of the start is left in it */
         if (REG32(DOOR2_WR_CNT) - mb->door2_wr0 < 2u * DOOR2_RING_WORDS) return 0u;
+        if (wide_waits(REG32(DOOR2_WR_CNT) - mb->door2_wr0)) return 0u;
         REG32(WIDE_DOOR2 + 0xd0u) = 0u; /* as the L1C stops it: +0xd0 alone leaves it running */
         REG32(WIDE_DOOR2 + 0x24u) = 0u;
         REG32(WIDE_DOOR2 + 0xd8u) = 1u;
@@ -1479,7 +1519,7 @@ static uint32_t wide_next(uint32_t base, uint32_t *end_bb28) {
     return IQ_RING_BASE + g_wide_part * (g_wide_four ? 61440u : 122880u);
 }
 
-static uint32_t wide_fill(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant, uint32_t end_bb28) {
+static WIDE_SMALL uint32_t wide_fill(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant, uint32_t end_bb28) {
     volatile uint32_t *h = (volatile uint32_t *)(uintptr_t)b0;
     const uint32_t n0 = FIQ_CHUNK_BYTES - 64u, len = g_wide_part + 1u < wide_parts() ? 61440u : g_wide_four ? 40960u : 51200u;
     for (uint32_t i = 0u; i < 16u; i++) h[i] = 0u;
@@ -1496,6 +1536,7 @@ static uint32_t wide_fill(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant, 
     h[11] = mb->lpf_check[0];
     h[12] = mb->lpf_check[1];
     h[13] = mb->gain_idx[0] | (uint32_t)mb->gain_idx[1] << 8 | (uint32_t)mb->gain_idx[2] << 16 | (uint32_t)mb->gain_idx[3] << 24;
+    h[12] = g_wide_loud ? g_wide_hit ? 0x4c4f5544u : 0u : h[12];
     h[14] = g_wide_at[0];
     h[15] = g_wide_at[1];
     if (g_wide_four) { /* as it is; a copy ends up to 64 bytes late, which the next one or the slot's end writes over */
@@ -1788,6 +1829,7 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
                 g_ml_noalign = h.a1 >> 1 & 1u;
                 g_ml_weigh = h.a1 >> 2 & 7u;
                 g_ml_fine = h.a1 >> 5 & 1u;
+                g_ml_part = h.a1 >> 6 & 3u;
             } else if (h.a0 == 0x8eu) {
                 g_ml_force = h.a1 & 1u; g_ml_nobody = h.a1 >> 1 & 1u;
                 g_copy_slow = h.a1 >> 2 & 1u;
@@ -1796,10 +1838,12 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
             } else if (h.a0 == 0x91u) {
                 g_ring_hurt = h.a1 & 0xffu; g_ml_sick = h.a1 >> 8 & 3u;
             } else if (h.a0 == 0x90u) {
-                g_ml_wide_req = h.a1 & 3u;
+                g_ml_wide_req = h.a1 & 7u;
             } else if (h.a0 == 0x92u) {             /* another channel within the stream: a1 = nf | the first beacon that belongs there (its number's low half) << 16 */
                 if (is_valid_nf(h.a1 & 0xffffu) && !g_hop_seq) { g_hop = h.a1 & 0xffffu; g_hop_after = h.a1 >> 16; }
-            } else if (h.a0 == 0x93u) {             /* our calls a1 samples of 44.8 MS/s later from the next one on (mlx_retime()) */
+            } else if (h.a0 == 0x94u) {
+                g_ml_floor0 = h.a1 & 1u;
+            } else if (h.a0 == 0x93u) {             /* our calls a1 samples (44.8 MS/s; 20 MHz: 22.4) later from the next one on (mlx_retime()) */
                 if (!g_ml_later) g_ml_later = (int32_t)h.a1 > 400 ? 400 : (int32_t)h.a1 < -400 ? -400 : (int32_t)h.a1;
             } else if (h.a0 == 0x8du) {
                 g_ml_pairs_req = h.a1 == 8u || h.a1 == 16u ? h.a1 : 24u;
@@ -1813,7 +1857,7 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
                 g_ml_shift = (int32_t)h.a1 > 2000 ? 2000 : (int32_t)h.a1 < -2000 ? -2000 : (int32_t)h.a1;
                 g_ml_anew = 1u;
             } else if (h.a0 == 0x89u) {             /* the receiver's gain steps, set at the next cycle's end: a1 = ant 0 | ant 1 << 8 (0..43, 2 dB a step from +45) */
-                g_ml_gain_req = h.a1 | 0x80000000u; /* (| ant 2 << 16 | ant 3 << 24; 0: as they are) */
+                g_ml_gain_req = h.a1; g_ml_gain_new = 1u;     /* (bit 31: the radio core's own control goes on from there. Until 0.8.7 it was set always) */ /* (| ant 2 << 16 | ant 3 << 24; 0: as they are) */
             } else if (h.a0 == 0x88u) {             /* extra samples to wait before a row is taken (its window's end may not have reached the DSP yet) */
                 g_ml_margin = h.a1 < 20000u ? h.a1 : 20000u;
             } else if (h.a0 == 0x87u) {             /* a DSP memory dump: a1 = address / 128 | length / 128 << 16 (<= 53,248 B) */
@@ -1845,7 +1889,8 @@ static uint32_t duplex_poll(uint32_t max_pkts) {
             } else {
                 g_wide_want = (h.a0 & 3u) <= 2u ? h.a0 & 3u : 0u;
                 g_wide_four_want = h.a0 & WIDE_QUAD ? WIDE_QUAD : h.a0 & WIDE_PACKED ? WIDE_PACKED : 0u;
-                g_wide_lpf = h.a1;
+                g_wide_loud = h.a0 & WIDE_LOUD ? h.a1 : 0u;
+                g_wide_lpf = h.a0 & 0x700u ? ((h.a0 >> 8 & 3u) == 1u ? FPVOS_L1C_LPF_MULT_40M : (h.a0 >> 8 & 3u) == 2u ? 0x12400u : FPVOS_L1C_LPF_MULT_33M) | (h.a0 & 0x400u ? FPVOS_L1C_LPF_ADC_OPEN : 0u) : g_wide_loud ? 0u : h.a1;   /* (bench: the filter 40, 36, 33 MHz wide; bit 10: the converter's own left out) */
             }
             (void)s2_dwc3_bulk_rx_arm(&g_usb, DUPLEX_RX_ARM);
         } else if (h.cmd == DUPLEX_OP_END) {
@@ -2852,7 +2897,7 @@ static uint32_t ml_row0(void) {
 }
 /* Row r's window, in samples */
 static uint32_t ml_x(uint32_t r) {
-    if (r >= ML_ROWS_N) r = g_ml_wide ? r + 6u + (r - ML_ROWS_N) : r + 1u;   /* (at 40 MHz the burst's end is weak but there until row 103, and our next call comes at row 110) */
+    if (r >= ML_ROWS_N) r = ML_40 ? r + 6u + (r - ML_ROWS_N) : r + 1u;   /* (at 40 MHz the burst's end is weak but there until row 103, and our next call comes at row 110) */
     /* + the ring's lag measured at the switch: the windows have to start 64 samples before the useful part to within ~+-15, and they land
      * (114 - lag) samples early otherwise (window-shift sweep 2026-12-26: lag 90 needed +24; lag 105 worked at 0). + OP_ML 0x8A's shift */
     return fpvos_wide_add(&g_b.t.s, g_ml.t0, (int32_t)(16u * (r * ML_SYMBOL + ML_WIN_AT)) + 16 * (g_ml_shift + g_ml.place + ML_LAG_REF + (g_b.ants == 4u ? 64 : 0) - (int32_t)g_b.lag)) / 16u;
@@ -2928,15 +2973,20 @@ static void ml_off(uint32_t base) {
 /* ---- 40 MHz, 50 Mbit/s (ml_burst4w.bin): 98 rows of 51.4 us, too many to correct on the DSP as well. It does the rows, and each pair's soft values go to the host, five bits each, a
  * word a tone (13,824 bytes a pair). Four pairs fill a slot of the USB stream, in shared memory where the DSP writes them: three such buffers, one after the other. The host sorts
  * and corrects them (service/ml_wide_host.c). A last, 13th slot a cycle has its numbers. The rows have little time to spare (~45 us of 51.4), so whatever the bridge does itself it does
- * while the DSP is at work */
-#define MLX_ROWS       98u
+ * while the DSP is at work.
+ * 20 MHz goes the same way since 0.9.4: 50 rows of twice the length, so three pairs a slot, two slots a bank, eight of them and the numbers' a cycle. (Until then the DSP corrected these itself, each
+ * pair with a scale of its own and a bank in the middle with half the passes: somebody else's packet of 0.3 ms cost a third of a bank's words) */
+#define MLX_ROWS       ML_ROWS_N
+#define MLX_ROWS_MOST  98u
+#define MLX_IN         (ML_40 ? 4u : 3u)     /* pairs in a slot */
+#define MLX_AT(r)      (((r) / 2u - 1u) % MLX_IN)     /* where a row's pair lies in its slot */
 #define MLX_PAIR_BYTES 13824u
 #define MLX_PAIRS_AT   0x1000u
-#define MLX_MARK       0x4d570000u  /* in the header's word 6, | the slot's number 0..11, 15: the numbers */
+#define MLX_MARK       0x4d570000u  /* in the header's word 6, | the slot's number 0..11 (20 MHz: 7), 14: nothing but the header, 15: the numbers */
 #define MLX_BUFS       3u
 #define MLX_DMA_BB     1229u        /* 10 us: a pair's DMA is over (4.3 us after its job) */
 #define MLX_CHAIN_BB   18432u       /* 150 us of rows before the main loop turns again */
-_Static_assert(MLX_ROWS + ML_QUIET <= ML_MOST && MLX_PAIRS_AT + 4u * MLX_PAIR_BYTES <= FIQ_TLM_OFF && MLX_PAIR_BYTES % 128u == 0u, "four pairs in a slot");
+_Static_assert(MLX_ROWS_MOST + ML_QUIET <= ML_MOST && MLX_PAIRS_AT + 4u * MLX_PAIR_BYTES <= FIQ_TLM_OFF && MLX_PAIR_BYTES % 128u == 0u, "four pairs in a slot");
 static const uint32_t g_mlx_buf[MLX_BUFS] = { AP_BOUNCE_BASE, AP_BOUNCE_BASE + FIQ_SLOT_BYTES, (uint32_t)TG_S2DSP_DSP_BURST_OUT_BASE };
 static struct {
     uint32_t taken, made, sent, flying, fly_ms;     /* buffers given out, filled, sent (all counted on); one is on its way, since */
@@ -2955,19 +3005,19 @@ static void ml_still(uint32_t base) {
 #define ML_REARM       3u           /* so often, 3 ms each; four antennas' capture that does not come at all: two, whose capture is another one, rather than no picture */
 /* 0, or why not: 1 no schedule, 2 the rate, 3 the capture, 4 the ring's clock; | 0x10 the DSP stayed in its first program, | 0x20 it was busy */
 static int ml_on(uint32_t base) {
-    g_ml_wide = (g_ml_want & 4u) && (g_ml_wide_req & 1u) ? g_ml_wide_req : 0u;
+    g_ml_wide = (g_ml_want & 4u) && (g_ml_wide_req & 5u) ? g_ml_wide_req : 0u;
     if (g_ml_wide) {
         (void)usb_tx_wait_duplex(200u, 0u);
         mlx_reset();
     }
-    if (fpvos_wide_shape_of(g_ml_wide ? 40u : 20u, &g_b.t.s) != 0 || SCHED->enable != FPVOS_SCHED_MAGIC || SCHED->period_q8 < (1000u << 8)) return 1;
+    if (fpvos_wide_shape_of(ML_40 ? 40u : 20u, &g_b.t.s) != 0 || SCHED->enable != FPVOS_SCHED_MAGIC || SCHED->period_q8 < (1000u << 8)) return 1;
     iq_ring_stop(base);
     burst_ants(g_ml_four && (g_ml_want & 4u) ? 4u : 2u);
     g_ml.place = g_ml.err = 0;
     g_ml.errs = g_ml.ant = 0u;
     for (const uint32_t t0 = bb_now(); DSP_DMEM(DSP_MB + 4u) != 0u && bb_since(t0) < BURST_JOB_MAX_BB;) (void)s2_dwc3_poll(&g_usb);
     const uint32_t want_dsp = (g_ml_want & 2u) && g_dsp_state == DSP_RUNS && DSP_DMEM(DSP_MB + 4u) == 0u;
-    uint32_t rate = l1c_lite_post(FPVOS_L1C_CMD_SET_RATE, g_ml_wide ? FPVOS_L1C_RATE_44M8 : FPVOS_L1C_RATE_22M4, burst_capture(), 0u); /* at the same time as: */
+    uint32_t rate = l1c_lite_post(FPVOS_L1C_CMD_SET_RATE, ML_40 ? FPVOS_L1C_RATE_44M8 : FPVOS_L1C_RATE_22M4, burst_capture(), 0u); /* at the same time as: */
     if (want_dsp) dsp_other(DSP_MB_MAGIC ^ FPVOS_BURST_MAGIC);
     g_ml.dsp = want_dsp && g_dsp_state == DSP_RUNS && DSP_DMEM(DSP_MB) == (DSP_MB_MAGIC ^ FPVOS_BURST_MAGIC);
     g_ml.dec = g_ml.dsp && (g_ml_want & 4u);
@@ -2986,11 +3036,11 @@ static int ml_on(uint32_t base) {
             k = 0u;
         }
         g_ml_rearm++;
-        rate = l1c_lite_post(FPVOS_L1C_CMD_SET_RATE, g_ml_wide ? FPVOS_L1C_RATE_44M8 : FPVOS_L1C_RATE_22M4, burst_capture(), 0u);
+        rate = l1c_lite_post(FPVOS_L1C_CMD_SET_RATE, ML_40 ? FPVOS_L1C_RATE_44M8 : FPVOS_L1C_RATE_22M4, burst_capture(), 0u);
     }
     if (g_ml_wide && !g_ml.dec) return (int)(2u | dsp_why);      /* (nothing to be done without the DSP) */
     if (g_ml_wide & 2u) {                        /* the bench's still ring: nothing writes there any more (four antennas' capture ends when two are asked for) */
-        if (g_b.ants == 4u) (void)l1c_lite_rpc(FPVOS_L1C_CMD_SET_RATE, FPVOS_L1C_RATE_44M8, 0x03u, 0u);
+        if (g_b.ants == 4u) (void)l1c_lite_rpc(FPVOS_L1C_CMD_SET_RATE, ML_40 ? FPVOS_L1C_RATE_44M8 : FPVOS_L1C_RATE_22M4, 0x03u, 0u);
         iq_ring_stop(base);
     }
     g_ml_why = dsp_why;
@@ -3107,7 +3157,7 @@ static void ml_edges_end(void) {
     g_ml.errs = 0u;
     /* More than ~30 samples off it says no more than which way (up to ~250 in our recordings). At 40 MHz the place is not known as well
      * beforehand: 48 at once then, and the carrier, measured at the wrong place until now, anew */
-    if (g_ml_wide && (g_ml.err > 22 * 16 || g_ml.err < -22 * 16)) {
+    if (ML_40 && (g_ml.err > 22 * 16 || g_ml.err < -22 * 16)) {
         g_ml.place += g_ml.err > 0 ? -48 : 48;
         g_ml.place = g_ml.place > 400 ? 400 : g_ml.place < -400 ? -400 : g_ml.place;
         g_ml.err = 0;
@@ -3143,7 +3193,7 @@ static void ml_cfo_add(uint32_t x) {
     g_ml.cfo_im += im - (((int64_t)s[1] * s[2] - (int64_t)s[0] * s[3]) >> 7);
 }
 /* Where the VTX's carrier is, a sample's turn: at 44.8 MS/s half of it */
-static int32_t ml_carrier(void) { return (g_ml_step ? g_ml_step : ML_STEP) / (g_ml_wide ? 2 : 1); }
+static int32_t ml_carrier(void) { return (g_ml_step ? g_ml_step : ML_STEP) / (ML_40 ? 2 : 1); }
 /* At the cycle's end: the carrier, modulo 2^21 turn steps (fs / 2048), against the one used; smoothed */
 static void ml_cfo_end(void) {
     if (!g_ml.there || (!g_ml.cfo_re && !g_ml.cfo_im)) return;   /* only from cycles with the VTX */
@@ -3214,7 +3264,7 @@ static void ml_quietest(void) {
     if (best != at) { fpvos_comb_cov_copy(&g_b.quiet, &g_ml_q[best]); g_b.quiet_p = g_ml_qp[best]; }
 }
 static fpvos_comb_cov g_ml_seen[2];            /* what this burst's weights are made from: its first row, the quiet one */
-static uint32_t g_ml_how;
+static uint32_t g_ml_how, g_ml_weigh_bb;    /* the way of this burst; how long it took */
 /* Row 0 is the VTX's: the antennas' weights, the offsets and the carrier for the burst, as burst_begin() */
 static void ml_begin(void) {
     uint32_t loud = 0u;
@@ -3224,9 +3274,18 @@ static void ml_begin(void) {
     fpvos_comb_cov_copy(&g_comb.quiet[0], &g_b.quiet);
     fpvos_comb_cov_copy(&g_ml_seen[0], &g_b.cov);
     fpvos_comb_cov_copy(&g_ml_seen[1], &g_b.quiet);
-    g_ml_how = g_ml_weigh == MLW_TURNS ? g_ml.cycles & 3u : g_ml_weigh;
-    mlw_noise(g_ml_how, &g_b.cov, &g_comb.quiet[0], g_b.ants);
-    fpvos_comb_weigh(&g_comb, &g_b.cov, 3);
+    /* MLW_JOINT: with what the antennas hear alike in the quiet row (ml_joint.h); MLW_AB: by turns with MLW_BURST, a burst each, so that both have the same air */
+    g_ml_how = g_ml_weigh == MLW_TURNS ? g_ml.cycles & 3u : g_ml_weigh == MLW_AB ? g_ml.cycles & 1u ? MLW_JOINT : MLW_BURST : g_ml_weigh;
+    g_ml_way = g_ml_part == 2u ? g_ml.cycles & 1u : g_ml_part;
+    const uint32_t t0 = REG32(BB_TIMER_0);
+    if (g_ml_how == MLW_JOINT && g_b.ants == 4u) {
+        mlw_noise(MLW_FLOOR, &g_b.cov, &g_comb.quiet[0], g_b.ants);
+        if (!mlj_weigh(&g_comb, &g_b.cov)) fpvos_comb_weigh(&g_comb, &g_b.cov, 3);
+    } else {
+        mlw_noise(g_ml_how, &g_b.cov, &g_comb.quiet[0], g_b.ants);
+        fpvos_comb_weigh(&g_comb, &g_b.cov, 3);
+    }
+    g_ml_weigh_bb = bb_since(t0);
     ml_offsets(1u);
     uint32_t times = fpvos_burst_times(loud);
     for (uint32_t i = 0u; i < 2u * g_b.ants; i++) {
@@ -3587,6 +3646,41 @@ static uint32_t ml_step_dec(void) {
     return 1u;
 }
 
+/* At a cycle's end, in both widths. (Until 0.8.7 only at 20 MHz: at 40 MHz the host's orders were taken and never carried out) */
+static void ml_gain_due(void) {
+    if (g_ml_gain_new) {                         /* a gain asked for (the antennas' steps; 2 and 3 as they are) */
+        const volatile struct fpvos_l1c_mbox *mb = (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
+        const uint32_t a0 = g_ml_gain_req & 0xffu, a1 = g_ml_gain_req >> 8 & 0xffu, a2 = g_ml_gain_req >> 16 & 0xffu, a3 = g_ml_gain_req >> 24 & 0x7fu;
+        const uint32_t packed = (a0 > 43u ? 43u : a0) | (a1 > 43u ? 43u : a1) << 8 | (a2 ? a2 > 43u ? 43u : a2 : (uint32_t)mb->gain_idx[2]) << 16 | (a3 ? a3 > 43u ? 43u : a3 : (uint32_t)mb->gain_idx[3]) << 24;
+        (void)l1c_lite_rpc(FPVOS_L1C_CMD_SET_GAIN_STEPS, burst_mask(), packed, g_ml_gain_req >> 31);   /* bit 31: the radio core's own control goes on */
+        g_ml_gain_new = 0u;
+    }
+}
+/* 20 MHz: one report a cycle, at its end, told the host which of our calls had gone out. On its way for most of a cycle it came too late for the next one, and every third call was left out, a
+ * whole flight long (2026-12-31; made again in a simulation of both sides), as at 40 MHz until 0.8.4. So a second one in the middle of the rows: a short slot of nothing but
+ * its header, from the place that the cycle's end fills only later (the bench's captures fill it on the way: then none) */
+#define ML_WORD_ROW    20u
+static uint32_t g_ml_word;                   /* the cycle + 1 that has had its own */
+static uint32_t ml_word_due(void) {
+    return g_ml.dec && g_ml.row >= ML_WORD_ROW && g_ml.row <= ML_ROWS && g_ml_word != g_ml.cycles + 1u && !g_ml.cap_arm && !g_ml.rb_arm && !g_ml_raw_left;
+}
+static uint32_t ml_word(uint32_t b) {
+    volatile uint32_t *h = (volatile uint32_t *)(uintptr_t)b;
+    for (uint32_t i = 0u; i < 16u; i++) h[i] = 0u;
+    if (++g_rr_seq == 0u) g_rr_seq = 1u;
+    h[0] = h[2] = g_rr_seq;
+    h[1] = FIQ_MAGIC;
+    h[3] = REG32(BB_TIMER_0);
+    h[6] = MLX_MARK | 14u;
+    h[7] = FPVOS_WORDS_END;                      /* (the length by which the host knows a short slot) */
+    h[8] = g_ml.cycles;
+    hop_head(h);
+    stream_tlm(b + WIRE_WORDS_TLM);
+    REG32(b + WIRE_WORDS - 4u) = g_rr_seq;
+    cm7_dsb();
+    g_ml_word = g_ml.cycles + 1u;
+    return b;
+}
 /* This cycle's raw window, once the ring has it (copied to the stash; ml_fill() sends it) */
 static void ml_raw_step(void) {
     if (!g_ml_raw_left || g_ml.raw) return;
@@ -3756,13 +3850,7 @@ static uint32_t ml_fill(uint32_t b0, uint32_t b1, uint32_t end_bb28) {
         if (!g_ml.cap_this) ((volatile uint32_t *)(uintptr_t)(b0 + ML_RAW_LONG_HEAD))[0] = 0u;   /* (a bank capture's mark is there) */
     }
     if (g_ml.dec) { ml_cfo_end(); ml_edges_end(); }
-    if (g_ml_gain_req) {                         /* a gain asked for (the antennas' steps; 2 and 3 as they are) */
-        const volatile struct fpvos_l1c_mbox *mb = (const volatile struct fpvos_l1c_mbox *)(uintptr_t)TG_S2DSP_L1C_DTCM_GLOBAL;
-        const uint32_t a0 = g_ml_gain_req & 0xffu, a1 = g_ml_gain_req >> 8 & 0xffu, a2 = g_ml_gain_req >> 16 & 0xffu, a3 = g_ml_gain_req >> 24 & 0x7fu;
-        const uint32_t packed = (a0 > 43u ? 43u : a0) | (a1 > 43u ? 43u : a1) << 8 | (a2 ? a2 > 43u ? 43u : a2 : (uint32_t)mb->gain_idx[2]) << 16 | (a3 ? a3 > 43u ? 43u : a3 : (uint32_t)mb->gain_idx[3]) << 24;
-        (void)l1c_lite_rpc(FPVOS_L1C_CMD_SET_GAIN_STEPS, burst_mask(), packed, g_ml_gain_req >> 31);   /* bit 31: the radio core's own control goes on */
-        g_ml_gain_req = 0u;
-    }
+    ml_gain_due();
     /* ml_agc() off: at +37 dB the rows clipped at ~65.5 dB (the converter's ~+-2,048), and link mode's gain leaves ~5 dB to that (live run 12) */
     if (g_ml.dec) { /* the decoding's numbers, then the banks done: their bits and head as the DSP left them */
         volatile uint32_t *v = (volatile uint32_t *)(uintptr_t)(b0 + ML_DEC_AT);
@@ -3865,11 +3953,11 @@ static uint32_t ml_fill(uint32_t b0, uint32_t b1, uint32_t end_bb28) {
     return 2u * FIQ_CHUNK_BYTES;
 }
 
-/* ---- 40 MHz: the rows */
-/* The bench: a recorded bank lies still in the ring (row k of it at k x 2,304 samples), and every bank of the burst is this one; row 28 there is quiet */
+/* ---- 40 MHz, and 20 by the same way: the rows */
+/* The bench: a recorded bank (24 rows, at 20 MHz 12) lies still in the ring (row k of it at k x 2,304 samples), and every bank of the burst is this one; row 28 there is quiet */
 static uint32_t mlx_still(uint32_t r) {
     const uint32_t four = g_b.ants == 4u;       /* (four rings of half the length: the bank's first 18 rows, then quiet) */
-    uint32_t k = r >= ML_FIRST && r < MLX_ROWS ? (r - ML_FIRST) % 24u : 28u;
+    uint32_t k = r >= ML_FIRST && r < MLX_ROWS ? (r - ML_FIRST) % (ML_40 ? 24u : 12u) : 28u;
     if (four && k > 18u) k = 18u;
     return (k * ML_SYMBOL + ML_WIN_AT + g_b.ring - g_b.place % g_b.ring) % g_b.ring;
 }
@@ -3880,23 +3968,24 @@ static void mlx_open(uint32_t q) {
     if (g_mlx.open) g_mlx.taken++;
     else g_mlx.lost++;
 }
-/* Row r is done with, one way or the other: with the eighth its slot is full */
+/* Row r is done with, one way or the other: with the eighth (sixth) its slot is full */
 static void mlx_over(uint32_t r) {
-    if (!(r & 1u) || r < ML_FIRST || r >= MLX_ROWS || ((r / 2u - 1u) & 3u) != 3u || !g_mlx.open) return;
+    if (!(r & 1u) || r < ML_FIRST || r >= MLX_ROWS || MLX_AT(r) != MLX_IN - 1u || !g_mlx.open) return;
     g_mlx.open = 0u;
     g_mlx.due = 1u;
     g_mlx.due_q = g_mlx.q;
     g_mlx.due_have = g_mlx.have;
 }
 static void mlx_job(uint32_t r, uint32_t flags) {
-    const uint32_t i = (r / 2u - 1u) & 3u;
+    const uint32_t i = MLX_AT(r);
     if ((r & 1u) && g_ml.even == r && g_mlx.open) {
-        flags |= i == 3u ? 12u : 4u;             /* its pair too; with a slot's last one the DSP waits until all of it is written */
+        flags |= i == MLX_IN - 1u ? 12u : 4u;             /* its pair too; with a slot's last one the DSP waits until all of it is written */
         BURST_DSP(DSP_MB + 0x18u) = g_mlx_buf[(g_mlx.taken - 1u) % MLX_BUFS] + MLX_PAIRS_AT + i * MLX_PAIR_BYTES;
     }
     g_ml.job_row = r;
     g_ml.job_pair = flags & 4u;
-    burst_job(BURST_WINDOWS, 2u, burst_ring(g_ml.at[r]), r | (flags | 2u) << 8, IQ_RING_BASE + burst_bytes(), burst_bytes());
+    if (g_ml_floor0) { BURST_DSP(0x888u) = 0u; BURST_DSP(0x88cu) = 0u; }
+    burst_job(BURST_WINDOWS, 2u, burst_ring(g_ml.at[r]), r | (flags | 2u | g_ml_way << 4) << 8, IQ_RING_BASE + burst_bytes(), burst_bytes());
 }
 /* A slot of nothing but its header. With the VTX there 13 slots a cycle tell the host which of our calls went out and which place is free; without it only the one at the cycle's end did,
  * and the host handed over too late: every third call was left out, just when the VTX was to hear us (live 2026-12-29) */
@@ -3931,7 +4020,7 @@ static uint32_t mlx_row(void) {
             g_ml.rows++;
             if (!(r & 1u)) g_ml.even = r + 1u;
             else if (g_ml.job_pair) {
-                g_mlx.have |= 1u << ((r / 2u - 1u) & 3u);
+                g_mlx.have |= 1u << MLX_AT(r);
                 g_mlx.pairs++;
             }
             mlx_over(r);
@@ -3954,7 +4043,7 @@ static uint32_t mlx_row(void) {
         uint32_t x = ml_x(r) & (g_b.ants == 4u ? ~3u : ~1u);
         const int32_t d = burst_from(now, x);
         if (d < (int32_t)(ML_FFT + g_b.lag + g_ml_margin)) return 0u;
-        if (r > ML_FIRST && r < MLX_ROWS && g_ml.go && (r & 7u) == 2u) mlx_open((r / 2u - 1u) / 4u);   /* (the slot before may still wait for its header) */
+        if (r > ML_FIRST && r < MLX_ROWS && g_ml.go && !(r & 1u) && !MLX_AT(r)) mlx_open((r / 2u - 1u) / MLX_IN);   /* (the slot before may still wait for its header) */
         if (g_ml_wide & 2u) x = mlx_still(r);
         g_ml.lag[r] = (uint32_t)d;
         g_ml.at[r] = x;
@@ -3977,7 +4066,7 @@ static uint32_t mlx_row(void) {
         g_mlx.look = r;
         if (!g_ml.go) {                          /* nobody there: only what the numbers need */
             if ((r & 7u) == 5u) ml_peek(r, x);
-            if (r % 24u == 14u) mlx_word();
+            if (ML_40 ? r % 24u == 14u : r % 12u == 8u) mlx_word();
             continue;
         }
         mlx_job(r, 0u);
@@ -4002,15 +4091,21 @@ static uint32_t mlx_head(uint32_t mark, uint32_t bytes) {
     return b;
 }
 static void mlx_slot(void) {
-    if (g_mlx.due_have != 15u) while (bb_since(g_mlx.end_bb) < MLX_DMA_BB) { }
-    const uint32_t b = mlx_head(g_mlx.due_q, 4u * MLX_PAIR_BYTES);
-    REG32(b + 36u) = g_mlx.due_have;
+    if (g_mlx.due_have != (1u << MLX_IN) - 1u) while (bb_since(g_mlx.end_bb) < MLX_DMA_BB) { }
+    const uint32_t b = mlx_head(g_mlx.due_q, MLX_IN * MLX_PAIR_BYTES);
+    REG32(b + 36u) = g_mlx.due_have | g_ml_way << 8;     /* bit 8: how the DSP scaled it (ml_part.h) */
     cm7_dsb();
     g_mlx.made++;
     g_mlx.due = 0u;
 }
 /* What the bridge itself sees of a row, while the DSP is at work: the level, the carrier, the place */
 static void mlx_look(uint32_t r) {
+    if (!ML_40) {                                /* (the rows that ml_step() takes) */
+        if ((r & 7u) == 5u) ml_peek(r, g_ml.at[r]);
+        if (r >= 17u && r <= 37u && r % 10u == 7u && g_ml.at[r - 1u]) ml_cfo_add(g_ml.at[r - 1u]);
+        if (r >= 12u && r <= 42u && r % 10u == 2u && g_ml.at[r - 1u]) ml_edges(g_ml.at[r - 1u]);
+        return;
+    }
     const uint32_t before = r > 20u ? g_ml.at[r - 1u] : 0u;
     if ((r & 7u) == 5u) ml_peek(r, g_ml.at[r]);
     if (before && r % 20u == 11u) ml_cfo_add(before);
@@ -4042,7 +4137,7 @@ static uint32_t mlx_behind(void) {
 /* OP_ML 0x93: our calls and with them the cycle later or earlier, while the VTX stays where it is: its rows are looked for as much earlier against the new cycle. The schedule is moved while the
  * next call is far off (the L1 core arms it 1 ms before at the most), the cycle's own clock at its end */
 static uint32_t mlx_moved(uint32_t tick, int32_t samples) {
-    const int32_t d = samples * 96 / 35;        /* 122.88 / 44.8 */
+    const int32_t d = samples * (ML_40 ? 96 : 192) / 35;        /* 122.88 / 44.8, / 22.4 */
     return (tick + FPVOS_SCHED_WRAP + (uint32_t)d) % FPVOS_SCHED_WRAP;
 }
 static void mlx_retime(void) {
@@ -4076,11 +4171,17 @@ static void mlx_end(void) {
             v[44u + a] = a < g_b.ants ? ((uint32_t)g_comb.w[a][0] & 0xffffu) | (uint32_t)g_comb.w[a][1] << 16 : 0u;
         }
         for (uint32_t r = 0u; r < MLX_ROWS + ML_QUIET; r++) v[48u + r] = g_ml.lag[r];
+        /* what this burst's weights were made from: its first row and the quiet one, powers and products (--view-joint) */
+        _Static_assert(48u + MLX_ROWS_MOST + ML_QUIET <= 160u && 162u + 2u * (4u + 2u * FPVOS_COMB_PAIRS) <= 240u, "the numbers' slot");
+        v[160] = 0x4d4c4a4fu;                    /* 'MLJO' */
+        v[161] = g_ml_how | g_ml_way << 4 | g_comb.excl << 8 | g_ml_weigh_bb << 12;
+        for (uint32_t s = 0u; s < 2u; s++) for (uint32_t i = 0u; i < 4u + 2u * FPVOS_COMB_PAIRS; i++) v[162u + 16u * s + i] = (uint32_t)(i < 4u ? g_ml_seen[s].p[i] : g_ml_seen[s].x[(i - 4u) / 2u][i & 1u]);
         cm7_dsb();
         g_mlx.made++;
     } else g_mlx.lost++;
     ml_cfo_end();
     ml_edges_end();
+    ml_gain_due();
     if (g_ml_anew) {
         g_ml_anew = 0u;
         g_ml.place = g_ml.err = 0;
@@ -4528,6 +4629,12 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             if (ring && g_ml.on) {
                 g_ml_slot_next = AP_BOUNCE_BASE + ping * FIQ_SLOT_BYTES;   /* what the next fill writes (ml_capture()) */
                 best_base = ml_step() ? IQ_RING_BASE : 0u;
+                if (duplex && !best_base && ml_word_due() && !g_usb.ep1_in_busy && usb_tx_wait_duplex(200u, duplex) == 0 &&
+                    s2_dwc3_bulk_tx_start_zlp(&g_usb, ml_word(g_ml_slot_next), WIRE_WORDS, 1) != 0) {
+                    g_stream_tx_err++;
+                    exit_why = 6u;
+                    break;
+                }
                 end_bb28 = REG32(BB_TIMER_0);
                 best_seq = g_rr_seq;
             } else if (ring) {
@@ -4575,6 +4682,11 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
             uint32_t b1 = b0 + FIQ_CHUNK_BYTES;
             uint32_t wire = 2u * FIQ_CHUNK_BYTES;
             if (ring && g_ml.on) {
+                if (g_usb.ep1_in_busy && usb_tx_wait_duplex(200u, duplex) != 0) { /* (ml_word()'s went from this very place) */
+                    g_stream_tx_err++;
+                    exit_why = 5u;
+                    break;
+                }
                 wire = ml_fill(b0, b1, end_bb28);
             } else if (ring && g_wide) {
                 wire = wide_fill(b0, b1, best_base, ant_sel, end_bb28);

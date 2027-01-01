@@ -41,11 +41,14 @@
 #include "ar8030_stream.h"
 #include "ml_pics.h"
 #include "ml_rate.h"
+#include "ml_margin.h"
 #include "ml_channel.h"
 #include "ml_width.h"
 #include "ml_heard.h"
 #include "ml_follow.h"
 #include "ml_ear.h"
+#include "ml_hear.h"
+#include "ml_doubt.h"
 #include "ml_level.h"
 #include "fpvos_burst.h"
 #include "fpvos_osd_link.h"
@@ -147,7 +150,7 @@ typedef struct {
     /* --wide-at: 4 ms snapshots of one antenna at 22.4 MS/s (the bridge's bench capture), for the VTX's whole signal */
     uint64_t     wide_from;
     int          wide_want, wide_asked, wide_back;   /* snapshots wanted; 1: asked for; 1: asked to stop */
-    int          wide_got, wide_part, wide_44;   /* wide_44: 2 ms at 44.8 MS/s instead, for a signal of 40 MHz */
+    int          wide_loud, wide_lpf, wide_got, wide_part, wide_44, wide_q;   /* wide_44: 2 ms at 44.8 MS/s instead, for a signal of 40 MHz */
     uint8_t     *wide;                           /* [wide_want][MLK_WIDE_HEAD + MLK_WIDE_BYTES] */
     const char  *wide_out;
     uint64_t     wide_every;                     /* --wide-every: us between rounds; 0: one round */
@@ -193,6 +196,11 @@ typedef struct {
     int          sweep[8], sweep_n, sweep_i; uint64_t sweep_at;
     int          shift[8], shift_n, shift_i; uint64_t shift_at;
     int          mod, mod_sent;                /* bits of a tone asked for: 2, 4, 6; its number of pairs is sent before Moonlight mode */
+    uint32_t     looks;
+    ml_doubt     dt;                         /* which rate comes, if the VTX may not have heard the order */
+    int          mk_mod, mk_next, mk_in, mk_old;     /* the rate the pretended VTX sends at; the one it heard of, in so many calls */
+    float        rx_db, up_db; int up_n;                          /* how well we hear it; how much better it hears us */
+    uint32_t     ear_seq; int ear_late, mk_miss, mk_rn, mk_err; double mk_db;
     int          mod_dsp, mod_mark; uint32_t mod_seq, mod_lost;   /* the one the bridge decodes; the next beacon is the first to ask for the new one; which that was */
     ml_rate      rate; int rate_on, mod_bench; uint64_t mod_bench_us;
     uint32_t     busy_us;                    /* --bench-busy: a cycle's banks take the CPU at least so long */
@@ -207,8 +215,17 @@ typedef struct {
     uint64_t     block_us;                   /* when the last one came */
     int          agc, agc_step[4], agc_due;  /* each antenna's gain by its rows' level; 2: only up again, the radio core's own control goes on */
     uint32_t     agc_was;                    /* the gains a second ago */
+    ml_margin    mar; int rule; uint32_t mar_none;       /* the bitrate by how hard the decoding is (ml_margin.h); 0: only by the banks lost, as until 0.8.7 (--view-rule=0) */
+    /* tests (--view-plan=FILE): lines "SECONDS STEPS DSP RULE RATE", from the first picture on: the antennas' gains so many steps of 2 dB below what they were (-1: by themselves), so that the
+     * signal gets weaker while nothing moves; DSP 1: weak pairs believed less than they should be, as until 0.8.7; RULE as above; RATE 2, 4, 6 held, 0: the rule's.
+     * A sixth word 0..3: one antenna alone, STEPS is its gain step itself (45 - 2 STEPS dB), the others stay as they were */
+    struct { double at; int steps, dsp, rule, rate, ant; } plan[400]; int plan_ant, plan_n, plan_i, plan_due, plan_steps, plan_dsp, plan_rate; uint32_t plan_base; uint64_t plan_t0;
+    double       snr_s; uint32_t snr_n;      /* a second's signal over the quiet rows, without the antennas' own offsets */
+    uint32_t     still_n, still_old, still_many; double still_all, still_most;   /* banks since the last picture, those with old blocks; how often no new picture came for over 60 ms, how long in all */
+    FILE        *joint;                      /* --view-joint=FILE: 42 words a cycle: its number, the time in ms, gains, place's antenna, weights, then the radio core's v[160..193] */
+    FILE        *trace;                      /* --view-trace=FILE: 64 bytes a cycle (48 before) */
     uint32_t     lost_n, lost_run, lost_runs[6], lost_shown;   /* cycles with nothing readable, and how many in a row */
-    int          cap_lost, weigh, fine; FILE *cyc;     /* --view-weigh; --view-cycles */
+    int          cap_lost, weigh, fine, part; FILE *cyc;     /* --view-weigh; --view-cycles */
     uint32_t     d_kok_s[4], d_kpass[4], d_kpass_n;
     double       d_lag[52]; uint32_t d_lag_n;   /* each row's lag when taken, summed this second (samples) */   /* passes given, by bank (summed over cycles) */   /* corrected this second, by bank of the cycle */
     uint32_t     d_kin[4], d_kseen[4], d_kok[4], d_kbad[4];   /* by bank 0..3 of the cycle: sent, unpacked, corrected, words failing */
@@ -272,12 +289,16 @@ typedef struct {
              uint32_t after; int due; uint64_t asked, there, right;       /* after: the first beacon that belongs there; there: we are on the new channel since; right: the first bank read that was sent there */
              int hop, autom, flip, turns, look, seen; uint64_t first; int home; uint64_t unsure; } mv;   /* within the stream; by itself; to be turned round; how often it has been; cycles since we came, with the VTX; when we first came */
     int          again;                      /* linking anew at 40 MHz after a loss: Moonlight mode at once */
+    int          slow_first;                 /* linked anew after a loss: QPSK at once, as soon as its rows are there (mar_cycle()) */
+    float        sig_db; int sig_low;        /* row 0 over the quiet row, followed over some cycles; too low for the rate that runs (ml_margin.h) */
     double       lev_sig, lev_noi; int lev_have, lev_fade, lev_noisy;     /* the signal and the noise before the gain, dB, over the good cycles; now far below / above that */
     uint8_t      trail[32]; uint32_t trail_n, trail_at;                   /* the banks right of the last cycles; the cycle of a change, whose neighbours are printed */
     int          stay, mock_ch, rf_ch;                                    /* bench: so many changes the pretended VTX does not follow; where it is and where we are, + 1 */
     uint32_t     hop_said; int hop_known, move_slow;   /* the radio's last word on a change within the stream; bench: always with a new stream */
     mlwh_pool    xp;
+    int          dsp20;                                    /* --view-dsp20: 20 MHz corrected on the DSP, as until 0.9.3 */
     uint8_t     *x_ring; size_t x_ring_n, x_ring_at;       /* --view-wide-ring: a recorded bank for the bridge's ring, for the bench */
+    uint8_t     *x_rings[2];                               /* and one for 20 MHz, --view-wide-ring20 (as long); [1] at 40 MHz */
     FILE        *x_save; int x_saved, x_save_n;            /* --view-wide-save: banks as they were read */
     FILE        *x_raw; int x_raw_n;                       /* --view-wide-raw: two bursts' slots as they came, from the 200th cycle on */
     /* --wide: Standard at 50 Mbit/s. The width by itself (ml_width.h), the rate at 40 MHz by cycles (the correction ends in its own time) */
@@ -292,9 +313,12 @@ typedef struct {
     int          x_cycle, x_from;            /* the last cycle that ended; banks up to that one belong to an old link */
     struct { double at, hz, w, f; } mk[GAPS]; int mk_n; double mk_at, mk_hz, mk_w, mk_f; uint64_t mk_heard, mk_word; int mk_due, mk_gap, mk_sum;      /* --view-deaf: the pretended VTX after each --view-away */
     char         airs[700]; int airs_n;       /* this second's reports of the VTX on how it hears us */
+    ml_hear      hr; int hear_n;              /* on which carrier a deaf one hears us (ml_hear.h); cycles since the search began */
+    int          mk_same, mk_lock, mk_new; uint32_t mk_pipe; double mk_prev;    /* the pretended VTX: the same call so often; locked on; new blocks now; those to come */
+    mlf_search   seek; double fo_home; int fo_known; double mk_row;      /* the same while a deaf one is being looked for; its place while it heard us; bench: where the pretended VTX's rows are */
     ml_follow    fo; int fo_ask, fo_off, drift, mock_moved; double drifted; uint64_t fo_us; uint32_t x_tx;       /* where the VTX is against our calls (ml_follow.h); samples our calls are to be moved by; --view-follow=0; --view-drift: the pretended VTX's */
     int          wide_ok; ml_width w; uint64_t x_on_us, x_right_us, w_change; double dist_base;     /* w_change: the width is being changed because it was asked for, since */
-    struct { uint32_t cycle; int used, banks, right, said, go, mod, over; } x_cyc[16];      /* go: 1 read, row 0 not standing out; 3 it did */
+    struct { uint32_t cycle; int used, banks, right, said, go, mod, over; float passes, best; int put, put_n, blank, rmod, mixed; uint32_t s[4], q[4], gain, p0, quiet; uint8_t seq[4], seqs, news; int turned, cfo; } x_cyc[16];      /* go: 1 read, row 0 not standing out; 3 it did */
     uint32_t     x_tried_s, pull_most, bank_most, miss_seen, miss_said; uint64_t pull_us;     /* the longest time between two looks at what is to be sent; beacons left out until now */
     char         when[640]; int when_n;       /* this second's banks that could not be read: when their last piece came (0.1 ms), which of the four, words wrong */
     uint8_t     *x_play; int x_play_n, x_play_at, x_spoil[4], x_spoil_on, x_spoil_ch;          /* bench, --view-wide-play: banks received live (--view-wide-save) in place of what comes out, so that the video path is as busy as with a VTX */
@@ -302,7 +326,7 @@ typedef struct {
     uint32_t     x_dead, x_like;            /* cycles since the last bank read right, and in how many of them the rows stood out (mlc_nobody()) */
     int          x_none, x_seek; uint32_t x_ok, x_cycles, x_seen_ok;   /* bursts in a row nothing of which could be read: the rows' place is looked for */
     uint64_t     v20_us, v20_right_us;                      /* Moonlight mode on at 20 MHz since; the last bank read there */
-    uint64_t     x_wait_s, x_cpu, x_cpu_all; uint32_t x_wait_most, x_gone_s, x_lost, x_worst, x_rtook, x_took_s, x_jobs_s, x_late, x_pairs_s, x_used_s, x_less_s, x_hit_s, x_part_s, x_part, d_held_s;
+    uint64_t     x_wait_s, x_cpu, x_cpu_all; uint32_t x_wait_most, x_gone_s, x_lost, x_worst, x_rtook, x_took_s, x_jobs_s, x_late, x_pairs_s, x_used_s, x_put_s, x_putn_s, x_blank_s, x_less_s, x_hit_s, x_part_s, x_part, d_held_s;
     double       x_lag[100];
     /* the flight controller's OSD (ml_osd.h), for DJI's own overlay (preload/osd_feed.c) */
     pthread_mutex_t osd_mu;
@@ -320,6 +344,9 @@ static uint64_t now_us(void) {
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
+/* This stream's blocks come as soft values and are weighed and corrected here (ml_wide_host.h): at 40 MHz always, since 0.9.4 at 20 as well */
+static int soft(const mlk_ctx *c) { return c->xw || !c->dsp20; }
+static double rate_hz(const mlk_ctx *c) { return c->xw ? 44.8e6 : 22.4e6; }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 static int hex_arg(const char *s, uint8_t *out, int n) {
@@ -410,6 +437,7 @@ static void ctl_state(mlk_ctx *c, int id, int state, const char *what) {
     printf("\n");
 }
 /* Another modulation while the link goes on: the beacon asks for it, the VTX follows 7 cycles later (docs/protocol.md), and the bridge with it (mlk_stage()) */
+static int ear_unsure(const mlk_ctx *c, uint64_t now);
 static void mod_to(mlk_ctx *c, int mod, const char *why) {
     static const char *const nm[] = { "QPSK", "16-QAM", "64-QAM" };
     if (mod == c->mod) return;
@@ -417,6 +445,7 @@ static void mod_to(mlk_ctx *c, int mod, const char *why) {
     c->mod = mod;
     c->vrx.top = mod / 2 + 1;
     c->mod_mark = 1;
+    mdt_asked(&c->dt, c->xw && ear_unsure(c, now_us()));
     if (!c->view_asked) c->mod_sent = 0;
 }
 static int move_start(mlk_ctx *c, int to, const char *why, int autom);
@@ -522,17 +551,16 @@ static void ctl_element(mlk_ctx *c) {
 /* How the VTX hears us. In its link record (every ~107 ms) bytes 13 and 14 are the same measure as the ratio in its report, 64 times it (both of the VRX's recordings: 20.9 to 22.2 dB against 21.1 to 21.7);
  * byte 21, 28 to 48 there, is not known. At a time when it seems not to hear us this tells whether its radio still measures our calls */
 static int chan_at(const mlk_ctx *c);
-static void ear_told(mlk_ctx *c);
+static int ear_told(mlk_ctx *c, int report, double db, int missed);
 static double air_db(uint32_t r) { return r ? 10 * log10(r / 64.0) : 0; }
 static void air_say(mlk_ctx *c, char kind, double db, int more) {
     if (c->airs_n < (int)sizeof c->airs - 32) c->airs_n += snprintf(c->airs + c->airs_n, sizeof c->airs - (size_t)c->airs_n, " %s%.2f:%.1f/%d", kind == 's' ? "S" : "", fmod(mlk_secs(c), 100.0), db, more);
 }
-/* a word from it that comes only while it hears us. (The pretended VTX that turns deaf has its own: mock_hears()) */
-static void ear_word(mlk_ctx *c, double db) {
+/* what it says about our calls: a report or a link record. (The pretended VTX that turns deaf has its own: mock_hears()) */
+static void ear_word(mlk_ctx *c, int report, double db, int missed) {
     if (c->mk_n && c->mock) return;
-    const int at = chan_at(c);
-    if (at >= 0 && db > 0 && !c->mv.step && !mle_unsure(&c->ear, now_us()) && now_us() - c->mv.there > 1000000u) mlc_ear(&c->ch[at], db);
-    ear_told(c);
+    const int at = chan_at(c), sure = !mle_unsure(&c->ear, now_us());
+    if (ear_told(c, report, db, missed) && sure && at >= 0 && db > 0 && !c->mv.step && now_us() - c->mv.there > 1000000u) mlc_ear(&c->ch[at], db);
 }
 /* What it says that is not read yet, each once and at most four of a kind: other VTXs can only be told apart by it (nobody knows yet where a VTX tells its kind) */
 static void ctl_unknown(mlk_ctx *c, const char *what, const uint8_t *p, int n) {
@@ -557,7 +585,7 @@ static void ctl_message(void *ctx, const uint8_t *p, int n) {
         return; }
     if (n > 2 && p[0] == 0x20 && p[1] == 0x42) { osd_bytes(c, p + 2, n - 2); return; }
     if (mlc_status(p, n, &c->air)) {
-        c->air_us = now_us(); ear_word(c, c->air.snr_db); air_say(c, 's', c->air.snr_db, c->air.errors); return; }
+        c->air_us = now_us(); ear_word(c, 1, c->air.snr_db, c->air.errors); air_say(c, 's', c->air.snr_db, c->air.errors); return; }
     if (mlc_card(p, n, &c->air)) {
         if ((!c->card_n || c->air.rec != c->card_rec || abs(c->air.room - c->card_room) >= 10) && c->card_n < 200) {      /* (each change, and every GB) */
             static const char *const is[3] = { "idle", "records", "no card" };
@@ -567,7 +595,7 @@ static void ctl_message(void *ctx, const uint8_t *p, int n) {
         return;
     }
     if (mlc_link(p, n, g, v)) {
-        if (n > 21) ear_word(c, air_db((uint32_t)p[13] | (uint32_t)p[14] << 8));
+        if (n > 21) ear_word(c, 0, air_db((uint32_t)p[13] | (uint32_t)p[14] << 8), 0);
         if (n > 21) air_say(c, 'l', air_db((uint32_t)p[13] | (uint32_t)p[14] << 8), p[21]);
         if (!c->air_named || memcmp(c->air_vtx, v, 4))
             printf("ml-ctl: %6.2f s  picture from VTX %02x%02x%02x%02x, its goggles %02x%02x%02x%02x\n", mlk_secs(c), v[0], v[1], v[2], v[3], g[0], g[1], g[2], g[3]);
@@ -885,7 +913,7 @@ static int wide_here(const mlk_ctx *c) { return mlc_wide(chan_at(c), c->fcc); }
  * way: silence, calling, and the VTX looks through its channels by itself */
 static int move_start(mlk_ctx *c, int to, const char *why, int autom) {
     if (!mlc_allowed(to, c->fcc) || to == chan_at(c) || (c->mv.step && !(c->mv.step == 3 && now_us() - c->mv.at > 5000000u)) || !c->end_us || !mlk_linked(c) || c->vrx.count || c->swap > 0 || c->hunting || mlc_pair_runs(&c->pair) || c->cmd.state == MLC_SENDING ||
-        (c->w.step != MLW_AT20 && c->w.step != MLW_AT40) || (!autom && c->air_us && c->air.armed)) return 0;
+        (c->w.step != MLW_AT20 && c->w.step != MLW_AT40) || (!autom && c->air_us && c->air.armed) || c->ear.on) return 0;       /* (deaf: it would not hear of it) */
     memset(&c->mv, 0, sizeof c->mv);
     c->mv.step = 1; c->mv.from = chan_at(c); c->mv.to = to; c->mv.at = now_us(); c->mv.autom = autom; c->mv.home = c->mv.from;
     c->mv.keep = !(c->xw && !mlc_wide(to, c->fcc));
@@ -935,7 +963,7 @@ static int move_turning(const mlk_ctx *c) { return c->mv.step == 4 || (c->mv.ste
 static void move_cycle(mlk_ctx *c, int there) {
     if (c->mv.step != 3 || !c->mv.hop || c->mv.right || c->mv.flip) return;
     if (mock_away(c)) there = mock_like(c);
-    else if (c->mock && !c->xw && c->mv.look >= 2) { c->mv.right = now_us(); return; }      /* (the bench has no recorded video at 20 MHz) */
+    else if (c->mock && !c->xw && !(soft(c) && c->x_play) && c->mv.look >= 2) { c->mv.right = now_us(); return; }      /* (the bench without banks to play has no video at 20 MHz) */
     c->mv.look++; c->mv.seen += there != 0;
     if (c->mv.look < 8 + 4 * (c->mv.turns / 2)) return;
     c->mv.flip = now_us() - c->mv.first < MOVE_TURNS_US || c->mv.to != c->mv.home ? 1 : 2;
@@ -1014,6 +1042,13 @@ static void air_level(mlk_ctx *c, const uint32_t s[4], const uint32_t q[4], uint
     }
     c->lev_fade = c->lev_have && sig < c->lev_sig - 8; c->lev_noisy = c->lev_have && noi > c->lev_noi + 5;
 }
+/* Each cycle with the VTX there. Only against what it was before, a signal that had always been weak, or one at QPSK, was nobody's fault but the channel's: 41 of 65 changes in the flights of 2026-12-31 */
+static void sig_cycle(mlk_ctx *c, uint32_t p0, uint32_t quiet) {
+    if (!quiet) return;
+    const float db = p0 > quiet ? 10 * log10f((float)p0 / (float)quiet) + .01f : .01f;
+    c->sig_db = c->sig_db == 0.f ? db : c->sig_db + .2f * (db - c->sig_db);
+    c->sig_low = mlm_weak(c->sig_db, c->rate.now);
+}
 /* After each cycle, before the rate's rule: how many of its four banks were right (0 also if nothing came). Is another channel better? In the air too since 0.7.3: a change costs a cycle or
  * two (live 2026-12-29), and where the VTX does not follow we go back to it (move_cycle()). -> 1 if we go */
 static int link_cycle(mlk_ctx *c, int right, int there) {
@@ -1028,7 +1063,7 @@ static int link_cycle(mlk_ctx *c, int right, int there) {
     const uint64_t now = now_us();
     const int known = c->air_us && now - c->air_us < 5000000u;
     const mlc_now n = { .ok = c->auto_ch && c->view_on && !c->mv.unsure && mlk_linked(c) && c->swap <= 0 && !c->vrx.count && !c->hunting && !mlc_pair_runs(&c->pair) && (c->w.step == MLW_AT20 || c->w.step == MLW_AT40),
-                        .armed = !known || c->air.armed, .at40 = c->xw, .noisy = c->lev_noisy, .fade = c->lev_fade && c->rate.now > 2, .right = right, .none = !there };
+                        .armed = !known || c->air.armed, .at40 = c->xw, .noisy = c->lev_noisy, .fade = (c->lev_fade && c->rate.now > 2) || (c->sig_low && !c->lev_noisy), .right = right, .none = !there };
     if (n.ok && c->cmd.state == MLC_SENDING) return 0;
     if (ear_unsure(c, now)) return 0;                                       /* (it may not hear us yet, and would not come along) */
     const int at = chan_at(c), to = mlc_cycle(&c->watch, c->ch, at, c->fcc, c->w.want, &n, now);
@@ -1045,7 +1080,7 @@ static int gap_on(mlk_ctx *c) {
     const double t = mlk_secs(c) - c->away_from[c->gap_i];
     if (t < 0) return 0;
     const char kind = c->ear_as[0] ? c->ear_as[c->gap_i % (int)strlen(c->ear_as)] : 0;
-    if (!c->gap_said) { c->gap_said = 1; c->kind = kind; if (kind) printf("ml-gap: %6.2f s  TEST %c: %s\n", mlk_secs(c), kind, kind == 's' ? "our calls look for it if it is deaf" : "nothing is done if it is deaf"); }
+    if (!c->gap_said) { c->gap_said = 1; c->kind = kind; if (kind) printf("ml-gap: %6.2f s  TEST %c: %s; our carrier %+d Hz\n", mlk_secs(c), kind, kind != 'n' ? "our calls look for it if it is deaf" : "nothing is done if it is deaf", c->ear.hz); }
     if (t < c->away_for[c->gap_i]) { if (t > 2.0) c->gap_drop = c->vrx.since != -2; return 1; }         /* (a pretended VTX drops the link then, as a real one: measured 2.01 s; 1.95 until 0.8.5) */
     printf("ml-gap: %6.2f s  nothing in the way any more, after %.2f s; %s\n", mlk_secs(c), c->away_for[c->gap_i], c->vrx.since != -2 ? "still linked" : c->silent_us ? "silent" : c->swap > 0 ? "a new stream" : "calling");
     c->gap_i++; c->gap_end = now_us(); c->gap_said = 0;
@@ -1059,7 +1094,7 @@ static void gap_right(mlk_ctx *c, uint64_t now) {
 }
 static int mock_away(mlk_ctx *c) {
     const int in = gap_on(c);
-    if (c->mock && c->vrx.since == -2) { c->gap_drop = 0; c->drifted = 0; c->mock_moved = -4 * c->ear_lead; c->mk_heard = 0; c->mk_gap = 0; }
+    if (c->mock && c->vrx.since == -2) { c->gap_drop = 0; c->drifted = 0; c->mock_moved = -4 * c->ear_lead; c->mk_heard = 0; c->mk_gap = 0; c->mk_mod = c->mk_in = 0; c->mk_row = 0; }
     if (in) return 1;
     if (!c->mock) return 0;
     return c->gap_drop || (mock_pressed(c) && !c->taken && (c->pair.step == MLP_D || c->pair.step == MLP_E)) || (c->mock_ch && c->rf_ch && c->mock_ch != c->rf_ch);
@@ -1076,8 +1111,8 @@ static void mlk_here(mlk_ctx *c) {
     if (c->dist_n) c->dist_base = c->dist_m;
     c->dist_n = 0; c->dist_on_us = 0; c->x_on_us = now_us(); c->v20_us = 0;
     memset(&c->mv, 0, sizeof c->mv); c->mod_lost = 0; c->x_from = c->x_cycle;                       /* (until 0.8.6 a change of channel before the loss was left standing: the next link was given up after 0.5 s, live) */
-    mlr_want(&c->rate, c->rate.want, now_us());
-    c->mod = c->mod_dsp = c->rate.now; c->vrx.top = c->mod / 2 + 1; c->mod_mark = 0; c->rate.settle = MLR_SETTLE_NEW;
+    mlr_want(&c->rate, c->rate.want, now_us()); c->slow_first = 1;
+    c->mod = c->mod_dsp = c->rate.now; c->vrx.top = c->mod / 2 + 1; c->mod_mark = 0; mdt_new(&c->dt); c->rate.settle = MLR_SETTLE_NEW;
     mlp_reset(&c->pics);
     printf("ml-link: %6.2f s  the stream goes on: called in it\n", mlk_secs(c));
 }
@@ -1110,36 +1145,51 @@ static void mlk_auto(mlk_ctx *c) {
 /* After something was in the way the VTX often hears nothing more of us and drops the link 2.0 s after the last call it had heard. Its reports tell (ml_ear.h); then each call is another one: earlier or
  * later within its slot, or beside our carrier. Only the call: the radio's schedule is moved once, by the lead that a call needs to come earlier, and reception stays as it is.
  * --view-ear=LETTERS, one for each --view-away: s it is looked for, n not; to compare them live; 0: off */
+#define EAR_LOWER (-5500)
 #define EAR_LEAD (MLE_REACH / 4)                /* samples of 11.2 MS/s */
 _Static_assert(EAR_LEAD + MLE_REACH / 4 + MLB_LEN <= MLK_N, "the latest call in its slot");
-static int ear_unsure(const mlk_ctx *c, uint64_t now) { return c->ear_ok && c->ear.told >= MLE_KNOWN ? mle_unsure(&c->ear, now) : mlf_deaf(&c->fo, now); }
-static void ear_told(mlk_ctx *c) {
+static int ear_unsure(const mlk_ctx *c, uint64_t now) { return c->ear_ok && c->ear.known ? mle_unsure(&c->ear, now) : mlf_deaf(&c->fo, now); }
+/* We hear it so badly that it cannot hear us any better: then it is not deaf, and the best call is the usual one */
+static int ear_weak(const mlk_ctx *c) { return c->up_n >= 20 && c->rx_db + c->up_db < 3; }
+static int ear_told(mlk_ctx *c, int report, double db, int missed) {
     ml_ear *const e = &c->ear;
     const uint64_t now = now_us(); const int on = e->on, was = mle_unsure(e, now), n = e->cand_n;
     const double after = (now - e->told_us) / 1e6;
-    if (c->vrx.since == -2) return;
-    mle_word(e, now);
-    if (on == 1) printf("ml-ear: %6.2f s  IT HEARS US AGAIN, after %u calls of other kinds and %.2f s without a word: one of %d\n", mlk_secs(c), e->sent, after, e->cand_n);
-    else if (on == 2 && e->cand_n != n) printf("ml-ear: %6.2f s  heard: one of %d\n", mlk_secs(c), e->cand_n);
+    if (c->vrx.since == -2) return 0;
+    if (!mle_word(e, now, report, (uint32_t)lround(db * (report ? 10 : 100) + 5000) | (uint32_t)missed << 16, missed)) return 0;
+    if (!was && c->rx_db > 0) { const float d = (float)db - c->rx_db; c->up_db = c->up_n ? c->up_db + .05f * (d - c->up_db) : d; c->up_n++; }
+    if (on == 1 && e->on != 1) {
+        printf("ml-ear: %6.2f s  IT HEARS US AGAIN (%.1f dB, %d calls missed), after %u calls of other kinds and %.2f s without a word (made %d ahead): one of", mlk_secs(c), db, missed, e->sent, after, (int)(c->ear_seq - c->tlm.consume_seq));
+        for (int i = 0; i < e->cand_n; i++) printf(" %+d/%+d", e->cand[i].at, e->cand[i].hz + e->hz);
+        printf("\n");
+    } else if (on == 2 && e->cand_n != n) printf("ml-ear: %6.2f s  heard: one of %d\n", mlk_secs(c), e->cand_n);
+    else if (on == 1) printf("ml-ear: %6.2f s  it heard one (%.1f dB); all sorts of calls go on\n", mlk_secs(c), db);
     else if (was && !on) printf("ml-ear: %6.2f s  it hears us, %.2f s after its last word\n", mlk_secs(c), after);
-    if (on == 2 && e->on == 3) printf("ml-ear: %6.2f s  THE CALL IT HEARS: %+d samples, %+d Hz\n", mlk_secs(c), e->found.at, e->found.hz);
+    if (e->on == 4 && on != 4) printf("ml-ear: %6.2f s  THE CALL IT HEARS: %+d samples, %+d Hz\n", mlk_secs(c), e->found.at, e->found.hz + e->hz);
+    if (c->dt.doubt && !c->mod_mark && (int32_t)(c->tlm.consume_seq - c->mod_seq) >= 3) { mdt_asked(&c->dt, 0); c->mod_seq = c->tlm.consume_seq - 3u; }       /* (now it has heard of the other rate) */
+    return 1;
 }
 /* before each call: what it is to be */
 static void ear(mlk_ctx *c) {
     ml_ear *const e = &c->ear;
     const uint64_t now = now_us();
     c->ear_try = (mle_try){ 0, 0 };
-    if (!c->ear_ok || !c->xw || !c->view_on || !mlk_linked(c) || c->swap > 0) { if (e->told || e->on) mle_new(e); return; }
-    if (!e->on && mle_deaf(e) && c->kind != 'n' && !c->vrx.count && c->mv.step != 1 && c->mv.step != 2 && c->mv.step != 4 && !c->fo_ask && now - c->fo_us > 30000u) {
-        mle_start(e); c->ears++;
-        if (!c->ear_lead) { c->ear_lead = EAR_LEAD; c->ear_seen = 4 * EAR_LEAD; c->fo_ask = -4 * EAR_LEAD; }
-        printf("ml-ear: %6.2f s  its picture comes, but no word from it for %.2f s (%d banks): it does not hear us. Each call another one\n", mlk_secs(c), (double)(now - e->told_us) / 1e6, e->rights);
+    if (!c->ear_ok || !c->xw || !c->view_on || !mlk_linked(c) || c->swap > 0) { if (e->told || e->on || e->any || e->rights) mle_new(e); return; }
+    const int moving = c->vrx.count || c->mv.step == 1 || c->mv.step == 2 || c->mv.step == 4;
+    if (!e->on && mle_deaf(e) && c->kind != 'n' && !moving && !c->fo_ask && now - c->fo_us > 30000u && !ear_weak(c)) {
+        printf("ml-ear: %6.2f s  its picture comes, but nothing new from it for %.2f s (%d banks, the same report %d times): it does not hear us. Each call another one\n", mlk_secs(c), e->told ? (double)(now - e->told_us) / 1e6 : 0.0, e->rights, e->same + 1);
+        mle_start(e, now); c->ears++;
+        e->hear = 1; c->hear_n = 0; mhe_start(&c->hr, e->last_n ? e->last.hz : 0, e->hz);
+        if (!c->ear_lead && !e->hear) { c->ear_lead = EAR_LEAD; c->ear_seen = 4 * EAR_LEAD; c->fo_ask = -4 * EAR_LEAD; c->ear_late = 1; c->fo_home += 4 * EAR_LEAD; }
+        mlf_seek(&c->seek, c->fo_home);
     }
-    if (!e->on) return;
-    c->ear_try = mle_call(e, now - c->x_right_us < 30000u);
-    if (e->on == 4 && !c->fo_ask && now - c->fo_us > 30000u) {              /* the schedule goes there, and the calls are ours again */
-        c->fo_ask = e->found.at; e->on = 0; c->ear_try = (mle_try){ 0, 0 };
-        printf("ml-ear: %6.2f s  back on our carrier; all our calls go %+d samples\n", mlk_secs(c), c->fo_ask);
+    e->rest = c->away_n && c->ear_as[0] && c->ear_as[c->gap_i % (int)strlen(c->ear_as)] == 'c' ? EAR_LOWER : 0;       /* (a test: does it wake up right if we are lower?) */
+    if (moving) { c->ear_try.hz = (int16_t)e->hz; return; }
+    if (e->hear && (e->on == 1 || e->on == 2)) { c->ear_try.hz = (int16_t)mhe_call(&c->hr); e->sent++; return; }
+    c->ear_try = mle_call(e, now - c->x_right_us < 30000u, now);
+    if (e->on == 4 && !c->fo_ask && now - c->fo_us > 30000u) {              /* the schedule goes there, and the calls are ours again, on the carrier where it listens */
+        c->fo_ask = e->found.at; mle_there(e, now); c->ear_try = (mle_try){ 0, (int16_t)e->hz };
+        printf("ml-ear: %6.2f s  all our calls go %+d samples, %+d Hz\n", mlk_secs(c), c->fo_ask, e->hz);
         mlf_new(&c->fo);
     }
 }
@@ -1156,21 +1206,35 @@ static void ear_carrier(mlk_ctx *c, int hz) {
     c->co2_hz = hz;
 }
 /* --view-deaf=AT,HZ,W,F[,...], one for each --view-away: from then on the pretended VTX listens AT samples and HZ beside where it did, W and F wide; once it hears a call it listens there, 60 samples and
- * 3 kHz wide. While it hears us it says so every 107 ms. --view-drift: its rows are so far off as well. It drops the link 2.0 s after the last call that it heard */
+ * 3 kHz wide. While it hears us it sends a link record every 107 ms and a report every 150, and while it does not its last report every third cycle, as the real one does. --view-drift: its rows are so far off as well. It drops the link 2.0 s after the last call that it heard */
+#define MK_LATE 2                               /* cycles more until its new blocks come (so that they come three after the call was made, as live) */
 static void mock_hears(mlk_ctx *c) {
     const uint64_t now = now_us();
     if (!c->mk_n || !mlk_linked(c)) return;
-    const int in = gap_on(c); const double at = c->mock_moved + 4 * c->ear_lead + c->ear_try.at, hz = c->ear_try.hz;
-    if (!c->mk_heard) { c->mk_heard = now; c->mk_at = at; c->mk_hz = 0; c->mk_w = 60; c->mk_f = 3000; c->mk_due = 0; }
-    if (in && !c->mk_gap) { const int k = c->gap_i % c->mk_n; c->mk_gap = 1; c->drifted += c->drift; c->mk_at += c->drift + c->mk[k].at; c->mk_hz = c->mk[k].hz; c->mk_w = c->mk[k].w; c->mk_f = c->mk[k].f; }
-    if (c->mk_due && !--c->mk_due) { c->mk_word = now; if (!in) ear_told(c); }
-    if (in) return;
+    const int in = gap_on(c), dumb = in || c->mod_dsp != c->mk_mod; const double at = c->mock_moved + 4 * c->ear_lead + c->ear_try.at, hz = c->ear_try.hz;       /* (what it says comes with its picture) */
+    if (c->mk_in && !--c->mk_in) { printf("ml-rate: %6.2f s  BENCH: the VTX sends %d bits a tone from here\n", mlk_secs(c), c->mk_next); c->mk_mod = c->mk_next; }
+    if (!c->mk_heard) { c->mk_mod = c->mk_next = c->mod; c->mk_in = 0; c->mk_heard = now; c->mk_at = at; c->mk_hz = 0; c->mk_w = 60; c->mk_f = 3000; c->mk_lock = 1; c->mk_pipe = 0; c->mk_due = 0; c->mk_miss = c->mk_err = 0; c->mk_rn = -4; c->mk_db = 14; }
+    if (!c->mk_row) c->mk_row = at + 1e-3;
+    if (!in && c->drift && now - c->mk_heard > 20000u) { const double by = c->drift / 143.0; c->drifted += by; c->mk_row += by; c->mk_at += by; }
+    if (in && !c->mk_gap) { const int k = c->gap_i % c->mk_n; c->mk_gap = 1; c->drifted += c->drift; c->mk_row += c->drift; c->mk_at += c->drift + c->mk[k].at; c->mk_hz = c->mk[k].hz; c->mk_w = c->mk[k].w; c->mk_f = c->mk[k].f; c->mk_lock = c->mk_same = 0; }
+    c->mk_pipe >>= 1; c->mk_new = c->mk_pipe & 1u;
+    if (c->mk_due && !--c->mk_due) { c->mk_word = now; if (!dumb) (void)ear_told(c, 0, c->mk_db + .3, 0); }
+    c->mk_rn++;
+    if (!dumb && (c->mk_rn == 0 || (c->mk_rn > 0 && c->mk_rn % 3 == 0 && now - c->mk_heard > 20000u))) (void)ear_told(c, 1, c->mk_db, c->mk_err);
+    if (in) { c->mk_miss += c->mk_miss < 255; return; }
     c->mk_gap = 0;
-    if (fabs(at - c->mk_at) <= c->mk_w && fabs(hz - c->mk_hz) <= c->mk_f) {
+    /* it hears two of three calls in its window; to the same call again and again it locks on, and hears them all */
+    const int near = fabs(at - c->mk_at) <= c->mk_w && fabs(hz - c->mk_hz) <= c->mk_f;
+    c->mk_same = near && fabs(hz - c->mk_prev) <= 300 ? c->mk_same + 1 : 0; c->mk_prev = hz; if (c->mk_same >= 3) c->mk_lock = 1;
+    if (near && (c->mk_lock || rand() % 100 < 65)) {
+        c->mk_pipe |= 1u << MK_LATE;
         if (now - c->mk_heard > 300000u) printf("ml-ear: %6.2f s  BENCH: the VTX hears the call at %+.0f samples, %+.0f Hz, %.2f s after the last one\n", mlk_secs(c), at, hz, (double)(now - c->mk_heard) / 1e6);
-        c->mk_heard = now; c->mk_at = at; c->mk_hz = hz; c->mk_w = 60; c->mk_f = 3000;
+        c->mk_heard = now; if (c->mk_lock) { c->drifted += at - c->mk_row; c->mk_row = at + 1e-3; c->mk_at = at; c->mk_hz = hz; c->mk_w = 60; c->mk_f = 3000; }
+        if (c->mod != c->mk_next) { c->mk_next = c->mod; c->mk_in = 7; }
         if (!c->mk_due && now - c->mk_word > 107000u) c->mk_due = 4;
-    } else if (now - c->mk_heard > 2000000u) c->gap_drop = 1;
+        if (c->mk_rn > 21) { c->mk_rn = -4; c->mk_err = c->mk_miss; c->mk_db = c->mk_db > 14.9 ? 14 : c->mk_db + .1; }
+        c->mk_miss -= c->mk_miss > 0;
+    } else { c->mk_miss += c->mk_miss < 255; if (now - c->mk_heard > 2000000u) c->gap_drop = 1; }
 }
 /* the message and burst for seq s, into slot s & 1 */
 static void mlk_make(mlk_ctx *c, uint32_t s) {
@@ -1207,6 +1271,7 @@ static void mlk_make(mlk_ctx *c, uint32_t s) {
     mlb_build(&c->tb, m, linked, w);
     ar8030_ci16 *o = c->iq[s % 3u];
     _Static_assert(sizeof *o == 4, "two of 16 bits");
+    c->ear_seq = s;
     const int from = c->ear_lead + c->ear_try.at / 4, hz = c->ear_try.hz;        /* (mostly 0) */
     if (hz) ear_carrier(c, hz);
     memset(o, 0, (size_t)from * sizeof *o);
@@ -1368,7 +1433,7 @@ static void mlk_listen(mlk_ctx *c) {
 }
 
 /* bench, --view-film: an H.265 file's pictures, over and over, in place of the ones received: other scenes than the recorded one, with everything else as busy as ever */
-static struct { uint8_t *d; size_t at[2048]; int n, i; } g_film;
+static struct { uint8_t *d; size_t at[2048]; int n, i, hold; } g_film;       /* hold: stands still from that picture on (--view-film-hold), to be photographed */
 static int film_read(const char *path) {
     FILE *f = fopen(path, "rb"); size_t n; int slice = 1;
     if (!f || !(g_film.d = malloc(24u << 20))) return -1;
@@ -1420,7 +1485,7 @@ static void *mlq_run(void *arg) {
         /* 60 pictures a second on the panel's own 100 Hz are shown for one refresh and two by turns: movement stumbles. So the panel goes at the camera's rate */
         if (sixty && c->vout) printf("ml-link: the camera takes 60 pictures a second: the panel %s\n", fpvos_video_follow(c->vout, 60) == 0 ? "is to follow it" : "cannot follow it");
         if (c->vout && taken) fpvos_video_captured(c->vout, t, taken);
-        if (g_film.n) { const int k = g_film.i++ % g_film.n; if (c->vout) (void)fpvos_video_submit_au(c->vout, g_film.d + g_film.at[k], g_film.at[k + 1] - g_film.at[k], t); }
+        if (g_film.n) { const int over = g_film.hold && g_film.i >= g_film.hold, k = g_film.i % g_film.n; g_film.i += !over; if (c->vout && !over) (void)fpvos_video_submit_au(c->vout, g_film.d + g_film.at[k], g_film.at[k + 1] - g_film.at[k], t); }
         else if (buf && c->vout) (void)fpvos_video_submit_au(c->vout, buf, len, t);
         if (now_us() - t > 100000u) c->q_slow++;
         pthread_mutex_lock(&c->q_mu);
@@ -1431,7 +1496,9 @@ static void *mlq_run(void *arg) {
 /* --view-decode: a picture for the panel: into the queue, never waiting */
 static void mld_au(const uint8_t *annexb, size_t len, int key, void *ctx) {
     mlk_ctx *c = ctx;
-    c->pic_us = now_us();
+    { const uint64_t now = now_us(), was = c->pic_us;
+      if (was && now - was > 60000u && now - was < 5000000u) { const double s = (double)(now - was) / 1e6; c->still_many++; c->still_all += s; if (s > c->still_most) c->still_most = s; printf("ml-still: %6.2f s  no new picture for %.0f ms (%u banks read meanwhile, %u of them old ones)\n", mlk_secs(c), s * 1e3, c->still_n, c->still_old); }
+      c->still_n = c->still_old = 0; c->pic_us = now; }
     c->d_pics++; c->d_pics_s++; c->d_keys_s += key != 0;
     /* Its capture time: the VTX's, made 64 bits; if its notes were lost, a picture's time after the one before */
     const uint32_t step = c->cap_n60 > 30u ? 16667u : 10000u;
@@ -1525,6 +1592,7 @@ static void mld_slot(mlk_ctx *c, const uint8_t *slot) {
         c->mod_lost += 4u - right;
         if (c->rate.settle == 1) { printf("ml-rate: %6.2f s  %u banks lost at the change\n", mlk_secs(c), c->mod_lost); c->mod_lost = 0; }
     }
+    if (there) sig_cycle(c, rd32(v + 28u), rd32(v + 32u));
     if (4 * c->mod == pairs && c->mod_dsp == c->mod) (void)link_cycle(c, (int)right, mock_away(c) ? mock_like(c) : there || right);
     if (c->rate_on && !c->mv.step && (there || right) && 4 * c->mod == pairs && c->mod_dsp == c->mod && c->vrx.since >= MLL_TO_04)
         mod_to(c, mlr_cycle(&c->rate, right, now_us()), c->rate.went_up ? "it holds: trying more" : "banks lost");
@@ -1557,7 +1625,7 @@ static void mld_slot(mlk_ctx *c, const uint8_t *slot) {
 }
 
 static void mlv_heard(mlk_ctx *c, int heard, int sure) {
-    if (mock_away(c)) { sure = 0; heard = c->xw && mock_like(c); }
+    if (mock_away(c)) { sure = 0; heard = soft(c) && mock_like(c); }
     c->v_heard_s += heard;
     int over = 0;
     if (move_turning(c)) { c->run_off = 0; return; }                   /* (move_cycle() decides) */
@@ -1569,7 +1637,7 @@ static void mlv_heard(mlk_ctx *c, int heard, int sure) {
     if (c->vrx.since != -2) {                  /* linked or linking: the rows say whether the VTX is still there */
         c->run_off = mlh_gone(c->run_off, heard, sure);
         const uint64_t on = c->xw ? c->x_on_us : c->v20_us, right = c->xw ? c->x_right_us : c->v20_right_us;
-        const int known = c->ear_ok && c->ear.told >= MLE_KNOWN;                /* (then its words decide: a few banks lost just 2 s after an obstacle are no drop if it has said since that it hears us) */
+        const int known = c->ear_ok && c->ear.known && c->ear.told;                /* (then its words decide: a few banks lost just 2 s after an obstacle are no drop if it has said since that it hears us) */
         const int told = !over && (known ? mle_dropped(&c->ear, right, c->run_off, now_us()) : mlf_dropped(&c->fo, right, c->run_off, now_us()));
         if (told) printf("ml-follow: %6.2f s  the VTX went %.2f s after the last call that it can have heard: it has dropped the link\n", mlk_secs(c), (double)(right - (known ? c->ear.told_us : c->fo.from)) / 1e6);
         if (told || (over || move_new(c) ? c->run_off >= lose_after(c) : mlh_lost(c->run_off, c->lose, now_us() - (right > on ? right : on)))) {
@@ -1577,6 +1645,7 @@ static void mlv_heard(mlk_ctx *c, int heard, int sure) {
             mll_lost(&c->vrx); c->mv.unsure = 0u;
             printf("ml-link: %6.2f s  VTX not heard in its rows for %d cycles: back to waiting, and to link mode%s\n", mlk_secs(c), c->run_off, moved ? " (it has not heard us on the new channel: called at once)" : "");
             mlc_pair_lost(&c->pair, now_us()); mlc_gone(&c->watch);
+            if (c->ear_late) c->ear_lead = c->ear_seen = c->ear_late = 0;       /* (the schedule was never moved) */
             mle_new(&c->ear); mlf_new(&c->fo); c->fo_ask = 0;             /* (until 0.8.5 the time without the link counted as something in the way, and the next 2 s as the time after it) */
             c->view_back = 1;
             c->run_off = 0;
@@ -1586,21 +1655,101 @@ static void mlv_heard(mlk_ctx *c, int heard, int sure) {
 }
 
 /* ---- 40 MHz: the banks that are done, in their order */
+/* The rate by ml_margin.h. A new stream or another channel (rate.settle): what is lost there says nothing about the rate; but far away nothing at all may be read at this one */
+static void mar_cycle(mlk_ctx *c, uint32_t i) {
+    ml_margin *m = &c->mar; const int right = c->x_cyc[i].right, was = c->rate.now;
+    if (m->want != c->rate.want || m->now != was) { mlm_want(m, c->rate.want); m->now = was; }
+    if (c->slow_first) {
+        /* A link that broke comes back where the signal is weak or something is in the way: the slowest rate first, and up from there by the rule's own steps of a quarter of a second. (At the
+         * full one 840 banks were lost in the flight of 2026-12-31, two seconds of picture, before it came down. It is linked at the full one all the same: the steps a VTX is known to follow) */
+        c->slow_first = 0; c->rate.settle = 0u;
+        if (was > 2) mlm_to(m, 2);
+    } else if (c->rate.settle) {
+        c->rate.settle--; mlm_clear(m);
+        c->mar_none = right ? 0u : c->mar_none + 1u;
+        if (c->mar_none < 24u || was == 2) return;
+        c->rate.settle = 0u; mlm_to(m, 2);
+    } else {
+        const mlm_in in = { right, (c->x_cyc[i].passes + 12.f * (float)(4 - c->x_cyc[i].banks)) / 4, right ? c->x_cyc[i].best : 12, c->x_cyc[i].put_n ? (float)c->x_cyc[i].put / (float)c->x_cyc[i].put_n : -1, c->lev_noisy,
+            c->x_cyc[i].p0 > c->x_cyc[i].quiet && c->x_cyc[i].quiet ? 10 * log10f((float)c->x_cyc[i].p0 / (float)c->x_cyc[i].quiet) : 0 };
+        mlm_cycle(m, &in);
+    }
+    c->mar_none = 0u;
+    if (m->now == was) return;
+    c->rate.now = m->now; c->mod_lost = 0u;
+    mod_to(c, m->now, m->now > was ? "enough to spare" : right ? "little to spare" : "nothing right");
+}
+static void cyc_trace(mlk_ctx *c, uint32_t i, int there) {
+    struct { uint32_t cycle, ms; uint8_t mod, right, there, how, gain[4]; uint16_t passes, best, put, asked; int16_t s[4], q[4]; uint32_t p0, quiet; uint8_t seq[4], seqs; int8_t try_at; int16_t try_hz; int32_t turned; int16_t cfo, err; } t = { .p0 = c->x_cyc[i].p0, .quiet = c->x_cyc[i].quiet, .cycle = c->x_cyc[i].cycle, .ms = (uint32_t)(mlk_secs(c) * 1e3),
+        .mod = (uint8_t)c->x_cyc[i].mod, .right = (uint8_t)c->x_cyc[i].right, .there = (uint8_t)there, .how = (uint8_t)(c->lev_noisy | c->lev_fade << 1 | c->plan_dsp << 2 | c->rule << 3 | (c->x_cyc[i].mod != c->mod || c->mod_dsp != c->mod) << 4),
+        .passes = (uint16_t)((c->x_cyc[i].passes + 12.f * (float)(4 - c->x_cyc[i].banks)) * 64), .best = (uint16_t)(c->x_cyc[i].best * 256), .put = c->x_cyc[i].put_n ? (uint16_t)(16 * c->x_cyc[i].put / c->x_cyc[i].put_n) : 0xffffu, .asked = (uint16_t)(c->mod | (uint32_t)((int)lround(c->v4_place - c->v4_err / 16.0) + 2048) << 4) };
+    if (c->x_cyc[i].put_n) { const int b = (c->x_cyc[i].blank / c->x_cyc[i].put_n + 72) / 144; t.how |= (uint8_t)((b > 7 ? 7 : b) << 5); }      /* blank sixteenths of the band */
+    for (int k = 0; k < 4; k++) { t.gain[k] = (uint8_t)(c->x_cyc[i].gain >> (8 * k)); t.s[k] = (int16_t)(80 * log10(c->x_cyc[i].s[k] + 1.0)); t.q[k] = (int16_t)(80 * log10(c->x_cyc[i].q[k] + 1.0)); }
+    /* (the blocks' numbers, which of the four were read; the call made last, in fours; our carrier turned by, what is left of the VTX's in Hz; its rows' place, sixteenths) */
+    memcpy(t.seq, c->x_cyc[i].seq, 4); t.seqs = (uint8_t)(c->x_cyc[i].seqs | (c->tlm.consume_seq & 15u) << 4); t.try_at = (int8_t)(c->ear_try.at / 4); t.try_hz = c->ear_try.hz; t.turned = c->x_cyc[i].turned; t.err = (int16_t)c->v4_err;
+    { const double f = c->x_cyc[i].cfo * rate_hz(c) / 4294967296.0; t.cfo = (int16_t)(f > 32000 ? 32000 : f < -32000 ? -32000 : f); }
+    _Static_assert(sizeof t == 64, "a cycle's line");
+    (void)fwrite(&t, sizeof t, 1, c->trace);
+}
+static void plan_step(mlk_ctx *c) {
+    if (!c->plan_n || !c->view_on || (!c->x_ever && c->vrx.since >= MLL_TO_04)) return;
+    const uint64_t now = now_us();
+    if (!c->plan_t0 && c->plan[0].ant >= 0 && !c->x_ever) return;                       /* (the antennas one by one: once there is a picture) */
+    if (!c->plan_t0) c->plan_t0 = now;
+    for (; c->plan_i < c->plan_n && (double)(now - c->plan_t0) / 1e6 >= c->plan[c->plan_i].at; c->plan_i++) {
+        const int st = c->plan[c->plan_i].steps, dsp = c->plan[c->plan_i].dsp, rule = c->plan[c->plan_i].rule;
+        const int ant = c->plan[c->plan_i].ant;
+        if (st != c->plan_steps || ant != c->plan_ant) { if (c->plan_steps < 0) c->plan_base = c->v_gain; c->plan_steps = st; c->plan_ant = ant; c->plan_due |= 1; }
+        if (dsp != c->plan_dsp) { c->plan_dsp = dsp; c->plan_due |= 2; }
+        if (rule != c->rule) { c->rule = rule; mlr_moved(&c->rate, MLR_SETTLE_HOP, now); c->mar.want = 0; }
+        c->plan_rate = c->plan[c->plan_i].rate;
+        if (c->plan_rate && c->plan_rate != c->rate.now) { mlr_to(&c->rate, c->plan_rate, now); mod_to(c, c->plan_rate, "the test's plan"); }
+        if (ant >= 0 && st >= 0) { printf("ml-plan: %6.2f s  antenna %d at step %d, the others at %d / %d / %d / %d%s\n", mlk_secs(c), ant + 1, st, (int)(c->plan_base & 0x7fu), (int)(c->plan_base >> 8 & 0x7fu), (int)(c->plan_base >> 16 & 0x7fu), (int)(c->plan_base >> 24 & 0x7fu), c->plan_i + 1 == c->plan_n ? " (the last)" : ""); continue; }
+        printf("ml-plan: %6.2f s  gain %s%d dB, the DSP %s, rule %s%s\n", mlk_secs(c), st < 0 ? "by itself " : "", st < 0 ? 0 : -2 * st, dsp ? "as before" : "corrected", c->plan_rate ? "off, rate held" : rule ? "by the margin" : "by losses", c->plan_i + 1 == c->plan_n ? " (the last)" : "");
+    }
+}
+#define MLX_RATE_AFTER  8
+#define MLX_DOUBT      12u                      /* cycles without a bank */
+/* An order for another rate may not have been heard: which one comes? (ml_doubt.h) */
+static void mod_look(mlk_ctx *c, uint32_t i, int there) {
+    const mdt_in in = { c->mod, c->mod_dsp, c->x_cyc[i].mod, c->x_cyc[i].right, c->x_cyc[i].rmod, c->x_cyc[i].mixed, there, c->mod_mark ? -1 : (int32_t)(c->tlm.consume_seq - c->mod_seq) };
+    const int to = mdt_cycle(&c->dt, &in);
+    if (to != c->mod_dsp && c->looks++ < 40u) printf("ml-rate: %6.2f s  nothing to be read at %d bits a tone, asked for %d: a look at %d\n", mlk_secs(c), c->mod_dsp, c->mod, to);
+    c->mod_dsp = to;
+}
+/* A cycle is over while a deaf VTX is being looked for: new blocks in it are the answer to a call made three cycles before (ml_hear.h) */
+static void hear_cycle(mlk_ctx *c, uint32_t i) {
+    if (!c->ear.hear || (c->ear.on != 1 && c->ear.on != 2) || !(c->x_cyc[i].seqs & 15u)) return;
+    const int first = !c->hr.heard, news = c->x_cyc[i].news > 0; c->hear_n++;
+    const int found = mhe_cycle(&c->hr, news);
+    if (first && news) printf("ml-hear: %6.2f s  new blocks: it has heard one of %+d %+d %+d Hz, %u calls after the search began\n", mlk_secs(c), c->hr.hist[(c->hr.made - 3u) & 7u], c->hr.hist[(c->hr.made - 4u) & 7u], c->hr.hist[(c->hr.made - 5u) & 7u], c->ear.sent);
+    if (!found) return;
+    c->ear.found = (mle_try){ 0, (int16_t)(c->hr.best - c->ear.hz) }; c->ear.on = 4;
+    printf("ml-hear: %6.2f s  IT HEARS US at %+d Hz: all calls go there (%d cycles after the search began, %d of them with new blocks)\n", mlk_secs(c), c->hr.best, c->hear_n, c->hr.heard);
+}
 /* the rate control's look at a cycle: the numbers say whether the VTX was there, and its banks are done (`late`: or will not come) */
 static void mlx_cycle(mlk_ctx *c, uint32_t cycle, int late) {
     const uint32_t i = cycle & 15u;
     if (c->x_cyc[i].cycle != cycle || !c->x_cyc[i].used || c->x_cyc[i].over || !c->x_cyc[i].said || (c->x_cyc[i].banks < 4 && !late)) return;
     c->x_cyc[i].over = 1;
-    if (c->x_cyc[i].mod != c->mod || c->mod_dsp != c->mod) return;                             /* (of before a change) */
     const int there = mock_away(c) ? mock_like(c) : c->x_cyc[i].go >> 1 || c->x_cyc[i].right;
+    if (c->trace) cyc_trace(c, i, there);
+    hear_cycle(c, i);
+    mod_look(c, i, there);
+    if (c->x_cyc[i].mod != c->mod || c->mod_dsp != c->mod || c->x_cyc[i].mixed) return;                             /* (of before a change) */
     if (c->x_cyc[i].right) c->x_dead = c->x_like = 0u; else { c->x_dead++; c->x_like += there != 0; }
-    if (link_cycle(c, c->x_cyc[i].right, there) || !there || mlc_nobody(c->x_dead, c->x_like, c->lev_noisy)) return;       /* (nobody there: the rate stays as well) */
+    if (there) sig_cycle(c, c->x_cyc[i].p0, c->x_cyc[i].quiet);
+    if (link_cycle(c, c->x_cyc[i].right, there) || !there || (mlc_nobody(c->x_dead, c->x_like, c->lev_noisy) && !(c->rule && c->x_like == c->x_dead))) return;       /* (nobody there: the rate stays as well. The margin's rule goes on while all of them stand out: a signal suddenly too weak) */
     if (c->rate.settle) {
         c->mod_lost += 4u - (uint32_t)c->x_cyc[i].right;
         if (c->rate.settle == 1) { if (c->mod_lost) printf("ml-rate: %6.2f s  %u banks lost at the change\n", mlk_secs(c), c->mod_lost); c->mod_lost = 0; }
     }
-    if (ear_unsure(c, now_us())) return;                                                        /* (0.8.6 asked a deaf VTX for 16-QAM and took it for done: the last 0.4 s of its picture lost, live) */
-    if (c->rate_on && !c->mv.step && c->vrx.since >= MLL_TO_04) mod_to(c, mlr_cycle(&c->rate, (uint32_t)c->x_cyc[i].right, now_us()), c->rate.went_up ? "it holds: trying more" : "banks lost");
+    const int doubt = ear_unsure(c, now_us());
+    if (doubt && !c->rule) return;
+    if (doubt) { c->mar.calm = 0u; if (c->x_dead < MLX_DOUBT) return; }                          /* (a deaf one hears of no other rate, and if it hears again it has the wrong one. But if nothing can be read any more, less is asked for: mod_look() copes if that is not heard) */
+    if (c->plan_rate) return;
+    if (c->rate_on && !c->mv.step && c->vrx.since >= MLL_TO_04 && c->rule) mar_cycle(c, i);
+    else if (c->rate_on && !c->mv.step && c->vrx.since >= MLL_TO_04) mod_to(c, mlr_cycle(&c->rate, (uint32_t)c->x_cyc[i].right, now_us()), c->rate.went_up ? "it holds: trying more" : "banks lost");
 }
 static uint32_t mlx_of(mlk_ctx *c, uint32_t cycle) {
     const uint32_t i = cycle & 15u;
@@ -1619,11 +1768,12 @@ static int spoiled(mlk_ctx *c) {
 static void mlx_banks(mlk_ctx *c, int most) {
     for (const mlwh_bank *b; most > 0 && (b = mlwh_next(&c->xp)); mlwh_free(&c->xp), most--) {
         static uint8_t all[MLWH_VIDEO_MOST];
+        if (b->narrow == c->xw) continue;                       /* of before the width changed: its last piece did not come, and the first new one closed it */
         const uint8_t *bytes = b->bytes;
-        const int k = b->bank; int mod = b->mod, bad = b->bad;
+        const int k = b->bank; int words = mlwh_count(b->narrow, b->mod), bad = b->bad;
         const uint32_t wait = (uint32_t)(b->done_us - b->last_us);
         c->x_wait_s += wait; if (wait > c->x_wait_most) c->x_wait_most = wait;
-        c->x_gone_s += 12u - (uint32_t)__builtin_popcount(b->have);
+        c->x_gone_s += (b->narrow ? 6u : 12u) - (uint32_t)__builtin_popcount(b->have);
         c->d_kin[k]++; c->d_kseen[k]++; c->d_banks++; c->d_banks_s++;
         c->d_bad_s += (uint32_t)b->bad; c->d_kbad[k] += (uint32_t)b->bad;
         c->x_used_s += (uint32_t)b->used; c->x_tried_s += (uint32_t)b->tried;
@@ -1631,29 +1781,35 @@ static void mlx_banks(mlk_ctx *c, int most) {
             const uint32_t h[6] = { 0x424b574du, b->cycle, (uint32_t)k, b->have, (uint32_t)b->bad, (uint32_t)b->used };
             if (fwrite(h, sizeof h, 1, c->x_save) == 1 && fwrite(b->bytes, MLWH_BYTES, 1, c->x_save) == 1) c->x_saved++;
         }
-        if (c->x_play) { bytes = c->x_play + (size_t)c->x_play_at * MLWH_BYTES; c->x_play_at = (c->x_play_at + 1) % c->x_play_n; mod = 6; bad = 0; }
+        if (c->x_play) { bytes = c->x_play + (size_t)c->x_play_at * MLWH_BYTES; if (c->mk_n && c->mk_heard && !c->mk_new) { if (!c->mk_old) c->mk_old = 1; c->x_play_at = c->x_play_at / 4 * 4 + (c->x_play_at + 1) % 4; } else c->x_play_at = (c->x_play_at + 1) % c->x_play_n, c->mk_old = 0; words = MLWH_WORDS; bad = c->mk_n && c->mk_mod && b->mod != c->mk_mod ? MLWH_WRONG + 1 : 0; }       /* (it cannot be read at another rate than its own) */
         if (c->x_spoil[1] && spoiled(c)) bad = MLWH_WRONG + 1;
         if (c->x_from && (int32_t)(b->cycle - (uint32_t)c->x_from) <= 0) continue;               /* (of before the loss) */
         if (mock_away(c)) bad = 1;
         const uint32_t i = mlx_of(c, b->cycle);
+        { const float p = bad || !b->tried ? 12 : (float)b->used / (float)b->tried;
+          c->x_cyc[i].best = !c->x_cyc[i].banks || p < c->x_cyc[i].best ? p : c->x_cyc[i].best; c->x_cyc[i].passes += p; if (!bad) { c->x_cyc[i].put += b->put; c->x_cyc[i].put_n += b->put_n; c->x_cyc[i].blank += b->blank; } }
+        c->x_cyc[i].mixed |= c->x_cyc[i].banks && c->x_cyc[i].mod != b->mod; if (!bad) c->x_cyc[i].rmod = b->mod;       /* (the first bank after a change can be of the rate before) */
         c->x_cyc[i].banks++; c->x_cyc[i].right += !bad; c->x_cyc[i].mod = b->mod;
+        c->x_put_s += (uint32_t)b->put; c->x_putn_s += (uint32_t)b->put_n; c->x_blank_s += (uint32_t)b->blank;
         mlx_cycle(c, b->cycle, 0);
         c->x_less_s += (uint32_t)b->less; c->x_hit_s += b->less > 0;
         if (bad && !gap_on(c) && c->when_n < (int)sizeof c->when - 32) c->when_n += snprintf(c->when + c->when_n, sizeof c->when - (size_t)c->when_n, " %.1f/%d/%d", (double)(b->last_us - c->t0_us) / 1e3, k, bad);
         if (bad) {                                               /* a few words wrong: the video in the others is good */
             const uint8_t *video; int seq = 0, n = 0; uint16_t run[MLWH_RUNS][2];
-            const int runs = b->bad && b->bad <= MLWH_WRONG && !mock_away(c) && !c->x_play ? mlwh_video_part(b->bytes, mod, b->wrong, all, &video, &n, &seq, run) : 0;
+            const int runs = b->bad && b->bad <= MLWH_WRONG && !mock_away(c) && !c->x_play ? mlwh_video_part(b->bytes, words, b->wrong, all, &video, &n, &seq, run) : 0;
             if (runs > 0) { mld_part(c, seq, video, n, (const uint16_t (*)[2])run, runs); c->x_part_s++; c->x_part++; }
             continue;
         }
-        { const uint64_t now = now_us(); mle_right(&c->ear, c->x_right_us && now - c->x_right_us > 250000u, now); c->x_right_us = now; }
+        { const uint64_t now = now_us(); if (c->xw) mle_right(&c->ear, c->x_right_us && now - c->x_right_us > 250000u, now); else c->v20_right_us = now; c->x_right_us = now; }
         mlc_who_sure(&c->who, c->x_right_us); gap_right(c, c->x_right_us);
         move_right(c, b->last_us);
         c->d_ok++; c->d_ok_s++; c->d_kok[k]++; c->d_kok_s[k]++;
         const uint8_t *video; int seq = 0, users = 0;
-        const int n = mlwh_video(bytes, mod, all, &video, &seq, &users);
+        const int n = mlwh_video(bytes, words, all, &video, &seq, &users);
         if (n < 0) { c->d_recbad_s++; continue; }
         if (c->ctl && users > 4) (void)mlc_messages(all, users, ctl_message, c);
+        c->x_cyc[i].seq[k & 3] = (uint8_t)seq; c->x_cyc[i].seqs |= (uint8_t)(1 << (k & 3));
+        { const int new = mle_number(&c->ear, seq); c->still_n++; c->still_old += !new; c->x_cyc[i].news += (uint8_t)new; }
         mld_block(c, seq, video, n);
     }
 }
@@ -1665,29 +1821,34 @@ static const int16_t MLX_SEEK[] = { 0, 300, -300, 600, -600 };
  * at 40 MHz, 1,459.0 at 20 (two recordings, 2026-12-28; found after a live run in which nothing could be read, 2026-12-29) */
 #define MLX_ROW0_US     (-98.1)
 /* In a burst's first slot the radio core's count names the beacon after the one that began this cycle */
-#define MLX_RATE_AFTER  8
 /* Is the VTX where our calls would have it? (ml_follow.h) */
-static void follow(mlk_ctx *c, int ok) {
-    if (c->ear.on) return;                      /* (then it begins anew) */
-    if (c->fo_off || !mlk_linked(c) || c->mv.step == 4) { if (c->vrx.since == -2) mlf_new(&c->fo); return; }
-    const int was = c->fo.back, by = mlf_cycle(&c->fo, ok, !c->mv.there || now_us() - c->mv.there > 500000u, c->v4_place + MLX_SEEK[c->x_seek] + c->drifted, c->v4_err / 16.0, now_us());
+static void follow(mlk_ctx *c, int ok, int there) {
+    const double place = c->v4_place + MLX_SEEK[c->x_seek] + c->drifted;
+    if (c->ear.on) {                            /* (deaf: its rows are followed another way, and the usual one begins anew) */
+        const int by = c->fo_known && !c->fo_ask && !c->fo_off && mlk_linked(c) && !c->mv.step ? mlf_seeking(&c->seek, ok || (there && !gap_on(c)), place, c->v4_err / 16.0) : 0;
+        if (by) { c->fo_ask = by; printf("ml-follow: %6.2f s  deaf, its rows are %+d samples from their place: we go along\n", mlk_secs(c), by); }
+        return;
+    }
+    if (c->fo_off || !mlk_linked(c) || c->mv.step == 4) { if (c->vrx.since == -2) { mlf_new(&c->fo); c->fo_known = 0; } return; }
+    const int was = c->fo.back, by = mlf_cycle(&c->fo, ok, !c->mv.there || now_us() - c->mv.there > 500000u, place, c->v4_err / 16.0, now_us());
+    if (c->fo.n >= MLF_FIND && !c->fo.back) { c->fo_home = c->fo.home; c->fo_known = 1; }
     if (!was && c->fo.back) {
         printf("ml-follow: %6.2f s  back after %.2f s without a bank; the VTX keeps to %+.0f samples\n", mlk_secs(c), (double)(now_us() - c->fo.from) / 1e6, c->fo.home);
         mlc_arrived(&c->watch);                                         /* (what was lost in between is not the channel's) */
     }
-    if (was && !c->fo.back) printf("ml-follow: %6.2f s  %.2f s after the last call before it the VTX %s (moved %d times, by %+d samples in all)\n", mlk_secs(c), (double)(now_us() - c->fo.from) / 1e6,  c->fo.heard ? "came along with our calls: it hears us" : c->ear.told >= MLE_KNOWN && c->ear.told_us > c->fo.from + 250000u ? "is there and hears us" : "is still there", c->fo.moves, c->fo.moved);
+    if (was && !c->fo.back) printf("ml-follow: %6.2f s  %.2f s after the last call before it the VTX %s (moved %d times, by %+d samples in all)\n", mlk_secs(c), (double)(now_us() - c->fo.from) / 1e6,  c->fo.heard ? "came along with our calls: it hears us" : c->ear.known && c->ear.told_us > c->fo.from + 250000u ? "is there and hears us" : "is still there", c->fo.moves, c->fo.moved);
     if (by) { c->fo_ask = by; printf("ml-follow: %6.2f s  the VTX is %+d samples from its place: our calls go there\n", mlk_secs(c), by); }
 }
 static void mlx_slot(mlk_ctx *c, const uint8_t *slot) {
     const uint32_t q = rd32(slot + 24u) & 15u;
     if (c->x_raw && c->x_raw_n < 26 && rd32(slot + 32u) >= 200u && (c->x_raw_n || q == 0u) && fwrite(slot, 0x1000u + 4u * MLWH_PAIR_BYTES, 1, c->x_raw) == 1) c->x_raw_n++;
-    if (q < MLWH_SLOTS) {
+    if (q < (c->xw ? MLWH_SLOTS : MLWH_SLOTS20)) {
         /* the VTX changes 7 cycles after the first beacon that asks: this slot's burst is the first of the new rate */
-        if (q == 0u && c->mod_dsp != c->mod && !c->mod_mark && (int32_t)(c->tlm.consume_seq - c->mod_seq) >= MLX_RATE_AFTER) {
+        if (q == 0u && c->mod_dsp != c->mod && !c->mod_mark && !c->dt.doubt && !c->dt.back && (int32_t)(c->tlm.consume_seq - c->mod_seq) >= MLX_RATE_AFTER) {
             c->mod_dsp = c->mod;
-            printf("ml-rate: %6.2f s  decoding %s at 40 MHz from here (asked for by beacon %u, now %u)\n", mlk_secs(c), c->mod == 2 ? "QPSK" : c->mod == 4 ? "16-QAM" : "64-QAM", c->mod_seq, c->tlm.consume_seq);
+            printf("ml-rate: %6.2f s  decoding %s at %d MHz from here (asked for by beacon %u, now %u)\n", mlk_secs(c), c->mod == 2 ? "QPSK" : c->mod == 4 ? "16-QAM" : "64-QAM", c->xw ? 40 : 20, c->mod_seq, c->tlm.consume_seq);
         }
-        c->xp.mod = c->mod_dsp;
+        c->xp.mod = c->mod_dsp; c->xp.narrow = !c->xw; c->xp.part = (int)(rd32(slot + 36u) >> 8 & 1u);
         mlwh_slot(&c->xp, rd32(slot + 32u), (int)q, rd32(slot + 36u), slot + 0x1000u, now_us());
         if (c->xp.in - c->xp.out >= MLWH_QUEUE - 2) mlx_banks(c, 2);
         return;
@@ -1700,11 +1861,21 @@ static void mlx_slot(mlk_ctx *c, const uint8_t *slot) {
     c->x_cycle = (int)cycle;
     const int there = !c->mock && gap_on(c) ? mock_like(c) : (int)(v[1] >> 1 & 1u);            /* (--view-away with a real VTX: its rows do not stand out either, but for noise) */
     c->x_cyc[at].said = 1; c->x_cyc[at].go = (int)v[1];
+    memcpy(c->x_cyc[at].s, v + 36, 16); memcpy(c->x_cyc[at].q, v + 40, 16); c->x_cyc[at].gain = v[20]; c->x_cyc[at].p0 = v[10]; c->x_cyc[at].quiet = v[11]; c->x_cyc[at].turned = (int32_t)v[12]; c->x_cyc[at].cfo = (int32_t)v[13];
+    if (v[11] && v[10] > v[11]) { const float d = 10 * log10f((float)v[10] / (float)v[11]); c->rx_db = c->rx_db > 0 ? c->rx_db + .1f * (d - c->rx_db) : d; }
+    if (v[11] && v[10] > v[11]) { c->snr_s += log10((double)v[10] / v[11] - 1); c->snr_n++; }
+    if (c->joint && there && rd32(slot + 64u + 640u) == 0x4d4c4a4fu) {
+        uint32_t w[42] = { cycle, (uint32_t)(mlk_secs(c) * 1e3), v[20], v[15], v[44], v[45], v[46], v[47] };
+        memcpy(w + 8, slot + 64u + 640u, 136);
+        (void)fwrite(w, sizeof w, 1, c->joint);
+    }
+    plan_step(c);
     mlx_cycle(c, cycle, 0);
     mlx_cycle(c, cycle - 2u, 1);
-    if (!c->view_on) { c->x_from = 0; c->x_on_us = now_us(); c->w_change = 0; c->pics.depth = MLP_DEPTH40; }
-    if (!c->view_on) printf("ml-link: %6.2f s  Moonlight mode at 40 MHz on: ring %u samples, lag %u, %u antennas; row 0 %.2f us after our beacon\n",
-                            mlk_secs(c), v[19], v[18], v[14], c->x_row0_q8 / 256.0 / AR8030_S2_TICKS_PER_US);
+    if (!c->view_on && c->xw) { c->x_from = 0; c->x_on_us = now_us(); c->w_change = 0; c->pics.depth = MLP_DEPTH40; }
+    else if (!c->view_on) { c->x_from = 0; c->v20_us = now_us(); c->pics.depth = MLP_DEPTH; if (c->w.step == MLW_AT20) c->w_change = 0; }
+    if (!c->view_on) printf("ml-link: %6.2f s  Moonlight mode at %d MHz on: ring %u samples, lag %u, %u antennas; row 0 %.2f us after our beacon\n",
+                            mlk_secs(c), c->xw ? 40 : 20, v[19], v[18], v[14], (c->xw ? c->x_row0_q8 : c->view_q8) / 256.0 / AR8030_S2_TICKS_PER_US);
     c->view_on = c->x_on = 1;
     if (c->v_cycles && v[0] != c->v_last + 1u) c->v_gaps += v[0] - c->v_last - 1u;
     if (c->fo_us && now_us() - c->fo_us < 500000u && v[0] == c->v_last + 1u) {      /* the radio's own schedule: did our calls move? */
@@ -1732,32 +1903,38 @@ static void mlx_slot(mlk_ctx *c, const uint8_t *slot) {
     c->x_edge[0] = v[34]; c->x_edge[1] = v[35];
     if (ok && !c->x_read) {
         c->x_read = c->x_ever = 1;
-        printf("ml-link: %6.2f s  the first 40 MHz burst is read: windows moved by %+d samples, place %+d, carrier %+.0f Hz off, guard's edges %u / %u\n", mlk_secs(c), MLX_SEEK[c->x_seek], (int32_t)v[16],
-               (double)(int32_t)v[13] * 44.8e6 / 4294967296.0, v[34], v[35]);
+        printf("ml-link: %6.2f s  the first %d MHz burst is read: windows moved by %+d samples, place %+d, carrier %+.0f Hz off, guard's edges %u / %u\n", mlk_secs(c), c->xw ? 40 : 20, MLX_SEEK[c->x_seek], (int32_t)v[16],
+               (double)(int32_t)v[13] * rate_hz(c) / 4294967296.0, v[34], v[35]);
     }
-    if (c->v4_ants == 4) air_level(c, v + 36, v + 40, v[20], c->trail_n ? c->trail[(c->trail_n - 1u) % 32u] : 0);
-    follow(c, ok);
+    if (c->v4_ants == 4) air_level(c, v + 36, v + 40, c->plan_steps >= 0 && c->plan_ant < 0 ? c->plan_base : v[20], c->trail_n ? c->trail[(c->trail_n - 1u) % 32u] : 0);
+    if (c->xw) follow(c, ok, there);
     mlv_heard(c, there || ok, ok);
     move_cycle(c, there);
 }
 static void mlx_print(mlk_ctx *c) {
-    const double n = c->v_cycles_s ? c->v_cycles_s : 1, bn = c->d_banks_s ? c->d_banks_s : 1, ln = c->d_lag_n ? c->d_lag_n : 1, k = 1e3 / 44800.0;
+    const double n = c->v_cycles_s ? c->v_cycles_s : 1, bn = c->d_banks_s ? c->d_banks_s : 1, ln = c->d_lag_n ? c->d_lag_n : 1, k = 1e6 / rate_hz(c);
+    const int at[6] = { 2, 9, c->xw ? 25 : 19, c->xw ? 49 : 29, c->xw ? 73 : 39, c->xw ? 97 : 49 };
     uint32_t dec = 0, shown = 0, skip = 0, err = 0;
     if (c->vout) fpvos_video_stats(c->vout, &dec, &shown, &skip, &err);
     uint64_t cpu = 0; for (int i = 0; i < c->xp.n; i++) cpu += c->xp.cpu_us[i];
     printf("ml-wide: %3.0f s  cycles %u (gaps %u, left out %u), with the VTX %u | rows %u, late %u, up to %.0f us behind; a job %.1f us on average, up to %.1f; carrier %+.0f Hz (last %+.0f) | pairs %u, slots without room %u in all\n",
            mlk_secs(c), c->v_cycles_s, c->v_gaps, c->v_skipped, c->d_go_s, c->d_rows_s, c->v_late_s, c->x_worst * k, c->x_jobs_s ? c->x_took_s / (double)c->x_jobs_s : 0.0, c->x_rtook / AR8030_S2_TICKS_PER_US,
-           c->d_turned * 44.8e6 / 4294967296.0, c->d_cfo * 44.8e6 / 4294967296.0, c->x_pairs_s, c->x_lost);
+           c->d_turned * rate_hz(c) / 4294967296.0, c->d_cfo * rate_hz(c) / 4294967296.0, c->x_pairs_s, c->x_lost);
     if (c->airs_n) printf("ml-vtx: %3.0f s  how it hears us (second:dB/byte 21; S its report:dB/errors):%s\n", mlk_secs(c), c->airs);
     c->airs_n = 0; c->airs[0] = 0;
+    if (c->v4_n) {
+        printf("ml-margin: %3.0f s  row 0 over the quiet row %.1f dB; bits put right a word %.1f, blank %.1f %%; rule %s, passes followed %.2f, wait for a step up %u / %u cycles\n", mlk_secs(c), c->snr_n ? 10 * c->snr_s / c->snr_n : -99.0,
+               c->x_putn_s ? c->x_put_s / (double)c->x_putn_s : -1.0, c->x_putn_s ? c->x_blank_s / 23.04 / (double)c->x_putn_s : -1.0, c->rule ? "by the margin" : "by losses", (double)c->mar.p, c->mar.wait[1], c->mar.wait[0]);
+        c->snr_s = 0; c->snr_n = 0u;
+    }
     if (c->when_n) printf("ml-when: %3.0f s %s\n", mlk_secs(c), c->when);
     c->when_n = 0; c->when[0] = 0;
     printf("ml-wide: %3.0f s  %s, banks %u (%u found no room in all): right %u (%u %u %u %u), words wrong %u, records wrong %u, pairs missing %u, %.2f passes a word; done %.2f ms after its last slot, up to %.2f; %.2f ms of the cores a cycle, "
            "the link's own thread %.2f, up to %.2f | video %.1f Mbit/s, %u pictures (%u key; %u dropped), %u gaps in the numbers in all\n", mlk_secs(c), c->mod_dsp == 2 ? "QPSK" : c->mod_dsp == 4 ? "16-QAM" : "64-QAM", c->d_banks_s, c->xp.dropped, c->d_ok_s, c->d_kok_s[0], c->d_kok_s[1], c->d_kok_s[2], c->d_kok_s[3],
            c->d_bad_s, c->d_recbad_s, c->x_gone_s, c->x_tried_s ? c->x_used_s / (double)c->x_tried_s : 0.0, c->x_wait_s / bn / 1e3, c->x_wait_most / 1e3, (cpu - c->x_cpu) / n / 1e3, c->work_s / n / 1e3, c->work_most / 1e3,
            c->d_video_s * 8 / 1e6, c->d_pics_s, c->d_keys_s, c->q_dropped_s, c->d_gaps);
-    printf("ml-wide: %3.0f s  behind when taken (us), rows 2, 9, 25, 49, 73, 97: %.0f %.0f %.0f %.0f %.0f %.0f | beacons fired %u, missed %u, late %u; one made in %.2f ms, up to %.2f; longest pause %.2f (radio took none %.2f, slept %.2f, a slot %.2f, a bank %.2f) | panel decoded %u shown %u\n", mlk_secs(c),
-           c->x_lag[2] / ln * k, c->x_lag[9] / ln * k, c->x_lag[25] / ln * k, c->x_lag[49] / ln * k, c->x_lag[73] / ln * k, c->x_lag[97] / ln * k, c->v_fires, c->v_misses, c->v_mlate,
+    printf("ml-wide: %3.0f s  behind when taken (us), rows %d, %d, %d, %d, %d, %d: %.0f %.0f %.0f %.0f %.0f %.0f | beacons fired %u, missed %u, late %u; one made in %.2f ms, up to %.2f; longest pause %.2f (radio took none %.2f, slept %.2f, a slot %.2f, a bank %.2f) | panel decoded %u shown %u\n", mlk_secs(c),
+           at[0], at[1], at[2], at[3], at[4], at[5], c->x_lag[at[0]] / ln * k, c->x_lag[at[1]] / ln * k, c->x_lag[at[2]] / ln * k, c->x_lag[at[3]] / ln * k, c->x_lag[at[4]] / ln * k, c->x_lag[at[5]] / ln * k, c->v_fires, c->v_misses, c->v_mlate,
            c->make_n ? c->make_s / 1e3 / c->make_n : 0.0, c->make_most / 1e3, c->pull_most / 1e3, s2_stream_longest.full / 1e3, s2_stream_longest.sleep / 1e3, s2_stream_longest.slot / 1e3, c->bank_most / 1e3, dec, shown);
     printf("ml-air: %3.0f s  read on without row 0 standing out %u | pieces of rows that count less %u, in %u banks of %u | damaged banks used in part %u\n", mlk_secs(c), c->d_held_s, c->x_less_s, c->x_hit_s, c->d_banks_s, c->x_part_s);
     c->x_less_s = c->x_hit_s = c->x_part_s = 0u;
@@ -1774,7 +1951,7 @@ static void mlx_print(mlk_ctx *c) {
         printf(" | rows' place %+d (off %+.1f samples, by antenna %d)\n", c->v4_place, c->v4_err / 16.0, c->v4_ant);
     }
     c->x_cpu = cpu;
-    c->x_wait_s = 0; c->x_wait_most = c->x_gone_s = c->x_worst = c->x_rtook = c->x_took_s = c->x_jobs_s = c->x_pairs_s = c->x_used_s = c->x_tried_s = 0u;
+    c->x_wait_s = 0; c->x_wait_most = c->x_gone_s = c->x_worst = c->x_rtook = c->x_took_s = c->x_jobs_s = c->x_pairs_s = c->x_used_s = c->x_tried_s = c->x_put_s = c->x_putn_s = c->x_blank_s = 0u;
     c->work_s = c->make_s = 0; c->work_n = c->work_most = c->make_n = c->make_most = c->pull_most = 0;
     for (int i = 0; i < 100; i++) c->x_lag[i] = 0;
 }
@@ -1925,7 +2102,7 @@ static void mlv_status(mlk_ctx *c) {
     /* That control sees an antenna's own offset as signal: once a loud moment has turned an antenna down, it stays there (live 2026-12-29: antenna 3 at -23 dB for
      * eight minutes, the others at +5; 18.6 passes a 16-QAM bank against 12.7). Here the level is what the rows have over the quiet one: too little, and it goes
      * up again, 8 dB a second at most, as long as the whole stays 8 dB below where the core turns down */
-    if (c->agc == 2 && c->view_on && cycles > 50u && c->v_heard_s > 0.5 * n && c->v4_ants == 4 && c->v4_n) {
+    if (c->agc == 2 && c->plan_steps < 0 && !(c->plan_due & 1) && c->view_on && cycles > 50u && c->v_heard_s > 0.5 * n && c->v4_ants == 4 && c->v4_n) {
         const int same = c->agc_was == c->v_gain;
         c->agc_was = c->v_gain;
         for (int i = 0; same && i < 4; i++) {
@@ -1997,7 +2174,7 @@ static int mlk_usb_cb(const uint8_t *slot, void *v) {
     return g_stop;
 }
 static void mlk_fresh(mlk_ctx *c) {
-    c->ear_lead = c->ear_seen = 0; c->x_from = 0; mle_new(&c->ear);       /* (a new stream: its cycles are counted from 0 again, and the calls lie at the start of their slots) */
+    c->ear_lead = c->ear_seen = c->ear_late = 0; c->x_from = 0; mle_new(&c->ear);       /* (a new stream: its cycles are counted from 0 again, and the calls lie at the start of their slots) */
     mll_lost(&c->vrx);
     c->end_us = 0; c->have_slot = 0; c->clk_have = 0; c->tlm_ok = 0; c->started = 0;
     c->run_on = c->run_off = 0; c->silent_us = 0; c->s04_us = 0; c->carrier_s = 0;
@@ -2053,9 +2230,9 @@ static int mlk_slot_cb(const uint8_t slot[S2_FIQ_SLOT_BYTES], void *ctx) {
             if (t > c->tick) c->tick = t;
         }
         move_said(c, slot);
-        if (c->view_asked) {
+        if (c->view_asked && (soft(c) || rd32(slot + 24u) >> 16 != MLX_MARK)) {   /* (20 MHz: the radio's second report, ml_word(), is only its header: nothing to work on) */
             const uint64_t t = now_us();
-            if (rd32(slot + 24u) >> 16 == MLX_MARK) { if (c->xw) mlx_slot(c, slot); }
+            if (rd32(slot + 24u) >> 16 == MLX_MARK) { if (soft(c)) mlx_slot(c, slot); }
             else mlv_slot(c, slot);
             while (c->busy_us && now_us() - t < c->busy_us) { }
             const uint32_t took = (uint32_t)(now_us() - t);
@@ -2084,12 +2261,12 @@ static int mlk_slot_cb(const uint8_t slot[S2_FIQ_SLOT_BYTES], void *ctx) {
         if ((mark & 0xff000000u) == S2_FIQ_WIDE && c->rd_on) { rd_slot(c, slot, mark >> 8 & 0xffu, pay); return g_stop; }
         if ((mark & 0xff000000u) == S2_FIQ_WIDE && c->wide && c->wide_got < c->wide_want && pay <= 61440u) {
             const uint32_t part = mark >> 8 & 0xffu;
-            uint8_t *w = c->wide + (size_t)c->wide_got * (MLK_WIDE_HEAD + MLK_WIDE_BYTES);
+            uint8_t *w = c->wide + (size_t)c->wide_got * (MLK_WIDE_HEAD + (MLK_WIDE_BYTES << c->wide_q));
             if (part == 0u) { memcpy(w, slot, MLK_WIDE_HEAD); c->wide_part = 0; }
-            if (part == (uint32_t)c->wide_part && part < MLK_WIDE_PARTS) {
+            if (part == (uint32_t)c->wide_part && part < MLK_WIDE_PARTS << c->wide_q) {
                 memcpy(w + MLK_WIDE_HEAD + part * 61440u, slot + 64u, pay);
                 c->wide_part++;
-                if (c->wide_part == (int)MLK_WIDE_PARTS) {
+                if (c->wide_part == (int)MLK_WIDE_PARTS << c->wide_q) {
                     c->wide_got++;
                     c->wide_part = 0;
                     printf("ml-link: %6.2f s  snapshot %d of %d (%s)\n", mlk_secs(c), c->wide_got, c->wide_want, c->wide_44 ? "44.8 MS/s, 2 ms" : "22.4 MS/s, 4 ms");
@@ -2241,10 +2418,10 @@ static int mlk_pull(void *ctx, s2_duplex_pkt *pk) {
         pk->a1 = (uint32_t)(int32_t)c->fo_ask;
         c->anchor += c->fo_ask * 96 / 35;       /* (samples of 44.8 MS/s to ticks) */
         c->mock_moved += c->fo_ask; c->mk_sum += c->fo_ask; c->fo_us = now_us();
-        c->fo_ask = 0;
+        c->fo_ask = c->ear_late = 0;
         return 1;
     }
-    if (c->x_on && !c->x_ring && c->stage_part == 0 && !c->x_ever && c->x_none >= MLX_SEEK_CYCLES) {
+    if (c->x_on && c->xw && !c->x_ring && c->stage_part == 0 && !c->x_ever && c->x_none >= MLX_SEEK_CYCLES) {
         c->x_none = 0;
         c->x_seek = (c->x_seek + 1) % (int)(sizeof MLX_SEEK / sizeof *MLX_SEEK);
         memset(pk, 0, sizeof *pk);
@@ -2306,6 +2483,16 @@ static int mlk_pull(void *ctx, s2_duplex_pkt *pk) {
         printf("ml-link: %6.2f s  gain steps %d / %d / %d / %d\n", mlk_secs(c), c->agc_step[0], c->agc_step[1], c->agc_step[2], c->agc_step[3]);
         return 1;
     }
+    if (c->stage_part == 0 && c->plan_due && c->view_on) {
+        memset(pk, 0, sizeof *pk);
+        pk->op = S2_DUPLEX_OP_ML;
+        if (c->plan_due & 2) { pk->a0 = 0x94u; pk->a1 = (uint32_t)c->plan_dsp; c->plan_due &= ~2; return 1; }
+        pk->a0 = 0x89u;
+        for (int i = 0; i < 4; i++) { const int was = (int)(c->plan_base >> (8 * i) & 0x7fu), up = c->plan_steps < 0 ? 0 : c->plan_steps, st = c->plan_ant < 0 ? was + up : i == c->plan_ant && c->plan_steps >= 0 ? up : was; pk->a1 |= (uint32_t)(st > 43 ? 43 : st < 1 ? 1 : st) << (8 * i); }
+        if (c->plan_steps < 0 && c->agc != 1) pk->a1 |= 1u << 31;                  /* the radio core's own control again */
+        c->plan_due = 0;
+        return 1;
+    }
     if (c->stage_part == 0 && c->sweep_n && c->view_on && c->sweep_i < c->sweep_n && now >= c->sweep_at) {   /* the next gain of the sweep */
         memset(pk, 0, sizeof *pk);
         pk->op = S2_DUPLEX_OP_ML;
@@ -2357,7 +2544,7 @@ static int mlk_pull(void *ctx, s2_duplex_pkt *pk) {
         c->mod_bench_us = now;
         mod_to(c, c->mod == 6 ? 2 : c->mod + 2, "bench");
     }
-    if (c->stage_part == 0 && c->view_dec && c->view_asked && !c->xw && c->mod_dsp != c->mod && !c->mod_mark && c->tlm_ok && (int32_t)(c->tlm.consume_seq - c->mod_seq) >= 6) {   /* the VTX's next burst is of the new rate */
+    if (c->stage_part == 0 && c->view_dec && c->view_asked && !soft(c) && c->mod_dsp != c->mod && !c->mod_mark && c->tlm_ok && (int32_t)(c->tlm.consume_seq - c->mod_seq) >= 6) {   /* the VTX's next burst is of the new rate */
         memset(pk, 0, sizeof *pk);
         pk->op = S2_DUPLEX_OP_ML;
         pk->a0 = 0x8du;
@@ -2434,18 +2621,18 @@ static int mlk_pull(void *ctx, s2_duplex_pkt *pk) {
         memset(pk, 0, sizeof *pk);
         pk->op = S2_DUPLEX_OP_ML;
         pk->a0 = 0x8fu;
-        pk->a1 = (uint32_t)c->four | (uint32_t)c->noalign << 1 | (uint32_t)c->weigh << 2 | (uint32_t)c->fine << 5;
+        pk->a1 = (uint32_t)c->four | (uint32_t)c->noalign << 1 | (uint32_t)c->weigh << 2 | (uint32_t)c->fine << 5 | (uint32_t)c->part << 6;
         c->four_sent = 1;
         printf("ml-link: %6.2f s  receiving with %s antennas%s\n", mlk_secs(c), c->four ? "all four" : "two", c->noalign ? ", the rows' place not followed" : "");
         return 1;
     }
-    if (c->stage_part == 0 && c->xw && c->step_sent && !c->view_asked && !c->xw_sent) {     /* before the mode: the wide one */
+    if (c->stage_part == 0 && c->view_dec && soft(c) && c->step_sent && !c->view_asked && !c->xw_sent) {     /* before the mode: the width, and that the soft values come here */
         memset(pk, 0, sizeof *pk);
         pk->op = S2_DUPLEX_OP_ML;
         pk->a0 = 0x90u;
-        pk->a1 = c->x_ring ? 3u : 1u;
+        pk->a1 = (c->xw ? 1u : 4u) | (c->x_ring ? 2u : 0u);
         c->xw_sent = 1;
-        printf("ml-link: %6.2f s  at 40 MHz, corrected here by %d threads%s\n", mlk_secs(c), c->xp.n, c->x_ring ? "; the bench's still ring" : "");
+        printf("ml-link: %6.2f s  at %d MHz, corrected here by %d threads%s\n", mlk_secs(c), c->xw ? 40 : 20, c->xp.n, c->x_ring ? "; the bench's still ring" : "");
         return 1;
     }
     if (c->stage_part == 0 && c->view_dec && c->step_sent && !c->view_asked && !c->mod_sent) {   /* and how many pairs a bank has */
@@ -2474,7 +2661,7 @@ static int mlk_pull(void *ctx, s2_duplex_pkt *pk) {
                                           (c->wide_asked && !c->wide_back && c->wide_got >= c->wide_want))) {
         memset(pk, 0, sizeof *pk);
         pk->op = S2_DUPLEX_OP_WIDE;
-        pk->a0 = c->wide_asked ? 0u : c->wide_44 ? 2u : 1u;    /* 1: one antenna at 22.4 MS/s, a ring (4 ms) at a time; 2: at 44.8, 2 ms; 0: back */
+        pk->a0 = c->wide_asked ? 0u : (c->wide_44 ? 2u : 1u) | (c->wide_q ? S2_WIDE_QUAD | (c->wide_loud ? 16u : 0u) | (uint32_t)c->wide_lpf << 8 : 0u); pk->a1 = c->wide_asked ? 0u : (uint32_t)c->wide_loud;    /* 1: one antenna at 22.4 MS/s, a ring (4 ms) at a time; 2: at 44.8, 2 ms; 0: back */
         if (c->wide_asked) c->wide_back = 1; else c->wide_asked = 1;
         printf("ml-link: %6.2f s  %s\n", mlk_secs(c), pk->a0 ? "asking for 22.4 MS/s snapshots" : "back to the narrow stream");
         return 1;
@@ -2484,7 +2671,7 @@ static int mlk_pull(void *ctx, s2_duplex_pkt *pk) {
         char name[512];
         snprintf(name, sizeof name, "%s.%d", c->wide_out, c->wide_round);
         FILE *wf = fopen(name, "wb");
-        const size_t ok = wf ? fwrite(c->wide, MLK_WIDE_HEAD + MLK_WIDE_BYTES, (size_t)c->wide_got, wf) : 0;
+        const size_t ok = wf ? fwrite(c->wide, MLK_WIDE_HEAD + (MLK_WIDE_BYTES << c->wide_q), (size_t)c->wide_got, wf) : 0;
         if (wf) fclose(wf);
         printf("ml-link: %6.2f s  round %d: %d snapshots to %s%s\n", mlk_secs(c), c->wide_round, c->wide_got, name, ok == (size_t)c->wide_got ? "" : " FAILED");
         c->wide_round++;
@@ -2565,12 +2752,12 @@ static int mlk_pull_one(void *ctx, s2_duplex_pkt *pk) {
 }
 
 /* --view-decode: the Moonlight DSP image in place of fpvOS's burst program, its cell tables where fpvOS's go */
-static int mld_image_load(int wide) {   /* all three rates' cells one after the other, then their places: ml_rate() in ap_fpvos.c */
+static int mld_image_load(int values) {   /* all three rates' cells one after the other, then their places: ml_rate() in ap_fpvos.c */
     static const struct { const char *name; size_t at, len; } T[4] = { { "ml_cells.bin", 0u, 24u * 4608u }, { "ml_cells_qam16.bin", 24u * 4608u, 16u * 4608u },
                                                                        { "ml_cells_qpsk.bin", 40u * 4608u, 8u * 4608u }, { "ml_desc.bin", 48u * 4608u, 3u * 3072u } };
     size_t bl = 0u, il = 0u;
     uint8_t *b = load_asset_file("ml_burst_boot.bin", 0x800u, &bl);
-    uint8_t *im = load_asset_file(wide ? "ml_burst4w.bin" : "ml_burst4.bin", (size_t)(TG_S2DSP_DSP_BURST_CELLS_BASE - TG_S2DSP_DSP_BURST_BASE), &il);
+    uint8_t *im = load_asset_file(values ? "ml_burst4w.bin" : "ml_burst4.bin", (size_t)(TG_S2DSP_DSP_BURST_CELLS_BASE - TG_S2DSP_DSP_BURST_BASE), &il);
     uint32_t *all = calloc(FPVOS_BURST_CELLS_ALL, 4u), *thin = calloc(FPVOS_BURST_THIN_ALL, 4u);
     int rc = -1, whole = all != NULL;
     _Static_assert(48u * 4608u + 3u * 3072u <= 4u * FPVOS_BURST_CELLS_ALL, "three rates");
@@ -2590,10 +2777,10 @@ static int mld_image_load(int wide) {   /* all three rates' cells one after the 
 int cmd_ml_link(int argc, char **argv) {
     const char *tables = NULL, *dump = NULL, *wide_out = NULL;
     double wide_at = 0.0, wide_every = 0.0;
-    int wide_n = 6, wide_44 = 0;
+    int wide_n = 6, wide_44 = 0, wide_q = 0, wide_loud = 0, wide_lpf = 0;
     int usb_test = 0;
     double widen_s = 0.0, widen16_s = 0.0, widen_rec = 0.0;
-    int wide_view = 0, x_threads = 3, x_passes = 12, x_only = 0, x_plain = 0, fcc = 0, auto_ch = 0, pick_ch = 0, x_save_n = 40; const char *x_ring = NULL, *x_save = NULL, *x_raw = NULL;
+    int wide_view = 0, x_threads = 3, x_passes = 12, x_only = 0, x_plain = 0, dsp20 = 0, fcc = 0, auto_ch = 0, pick_ch = 0, x_save_n = 40; const char *x_ring = NULL, *x_ring20 = NULL, *x_save = NULL, *x_raw = NULL;
     int leave_ms = 0, leave_hurt = 0, spoil[4] = { 0, 0, 0, 0 }, stay = 0, move_slow = 0;
     double lost_at = 0.0, dump_at = 0.0, period_us = 7163.05, delay_us = 5874.14, win_us = 150.0, carrier = -997500.0, rms = 500.0;   /* where the VRX's beacon lands in our receiver at 5842 (lock.bin); -493312.5 (fpvOS's DJI value) was 504 kHz off */
     setvbuf(stdout, NULL, _IOLBF, 0);   /* line by line into a pipe (the Avatar mod's session reads it) */
@@ -2601,7 +2788,8 @@ int cmd_ml_link(int argc, char **argv) {
     int live = 0, hear = 5, lose = 210, no_mute = 0, view = 0, view_dsp = 1, view_dec = 0;
     double ml_hz = -3494940.0, view_delay = 0.0;   /* -3.52 MHz + 25.06 kHz (raw dump 2026-12-26) */
     const char *raw_out = NULL;
-    int raw_sweeps = 4, raw_long = 0, cap_bank = 2, cap_n = 16, cap_ant = 2, ml_ant = 2, margin = 0, sweep[8], sweep_n = 0, shift[8], shift_n = 0, skip = 0, pool = 0, mod = 6, agc = 0, weigh = 0, fine = 0, cap_lost = 0, bench = 0, late_make = 0, follow = 0, fixed = 0, mod_bench = 0; uint32_t busy = 0; int four = 0, noalign = 0;
+    const char *plan = NULL, *trace = NULL, *joint = NULL; int rule = 1;
+    int raw_sweeps = 4, raw_long = 0, cap_bank = 2, cap_n = 16, cap_ant = 2, ml_ant = 2, margin = 0, sweep[8], sweep_n = 0, shift[8], shift_n = 0, skip = 0, pool = 0, mod = 6, agc = 0, weigh = 0, fine = 0, part = 0, cap_lost = 0, bench = 0, late_make = 0, follow = 0, fixed = 0, mod_bench = 0; uint32_t busy = 0; int four = 0, noalign = 0;
     int ctl = 0, lease = 1, scan_n = 0, hunt_n = 0, view_size = 1080; uint32_t scan[SCAN_MOST], hunt[8] = { 0 }; double hunt_each = 3.0;
     const char *cap_out = NULL, *rb_out = NULL, *dm_out = NULL, *pts_out = NULL, *save_out = NULL, *cyc_out = NULL;
     const char *bind_play = NULL; double late = 0; int late_n = 0;
@@ -2656,10 +2844,14 @@ int cmd_ml_link(int argc, char **argv) {
         else if (!strcmp(a, "--view-late-make")) late_make = 1;
         else if (!strncmp(a, "--bind-keep=", 12)) rd_keep = a + 12;
         else if (!strncmp(a, "--heat-add=", 11)) heat_add = atoi(a + 11);
+        else if (!strncmp(a, "--view-rule=", 12)) rule = atoi(a + 12) != 0;          /* 0: the bitrate by the banks lost, as until 0.8.7 */
+        else if (!strncmp(a, "--view-plan=", 12)) plan = a + 12;
+        else if (!strncmp(a, "--view-joint=", 13)) joint = a + 13;
+        else if (!strncmp(a, "--view-trace=", 13)) trace = a + 13;
         else if (!strncmp(a, "--view-away=", 12)) { char *e = argv[i] + 11; int n = 0; while (*e && n < 2 * GAPS) { char *b = e + 1; away[n] = strtod(b, &e); if (e == b || (*e && *e != ',') || !(away[n] >= 0)) break; n++; } away_n = n / 2; if (*e || !n || n % 2) bad = 1; }
         else if (!strncmp(a, "--view-follow=", 14)) fo_off = !atoi(a + 14);     /* 0: our calls stay where they are when the VTX has drifted */
         else if (!strncmp(a, "--view-drift=", 13)) drift = atoi(a + 13);        /* bench: the pretended VTX is so many samples off after something was in the way */
-        else if (!strncmp(a, "--view-ear=", 11)) { ear_as = a + 11; if (strcmp(ear_as, "0") && (!*ear_as || strlen(ear_as) > GAPS || strspn(ear_as, "ns") != strlen(ear_as))) bad = 1; }
+        else if (!strncmp(a, "--view-ear=", 11)) { ear_as = a + 11; if (strcmp(ear_as, "0") && (!*ear_as || strlen(ear_as) > GAPS || strspn(ear_as, "nsc") != strlen(ear_as))) bad = 1; }
         else if (!strncmp(a, "--view-deaf=", 12)) { char *e = argv[i] + 11; int n = 0; while (*e && n < 4 * GAPS) { mk[n++] = strtod(e + 1, &e); if (*e && *e != ',') break; } if (*e || n % 4) bad = 1; mk_n = n / 4; }     /* bench: mock_hears() */
         else if (!strncmp(a, "--view-quick=", 13)) quick_ok = atoi(a + 13);      /* the way back without the steps 02 and 03: 1 always, 2 every other time */
         else if (!strcmp(a, "--view-mock")) mock = 1;                              /* bench, transmitter off: every call is taken as answered, so that --wide goes through its steps */
@@ -2667,6 +2859,7 @@ int cmd_ml_link(int argc, char **argv) {
         else if (!strncmp(a, "--view-bind=", 12)) bind_play = a + 12;              /* bench, with --view-mock: the VTX to be bound, recorded: 4 ms pieces, 22.4 MS/s, int16 */
         else if (!strcmp(a, "--view-act")) act = 1;                                /* bench, transmitter off: a beacon's place is busy for as long as the burst would last */
         else if (!strcmp(a, "--view-agc")) agc = 1;
+        else if (!strcmp(a, "--view-agc=no")) agc = 0;
         else if (!strcmp(a, "--view-agc=up")) agc = 2;
         else if (!strcmp(a, "--ctl")) ctl = 1;
         else if (!strcmp(a, "--move-slow")) move_slow = 1;                          /* bench: a change of channel with a new stream, as until 0.7.1 */
@@ -2684,7 +2877,8 @@ int cmd_ml_link(int argc, char **argv) {
         else if (!strncmp(a, "--view-leave-hurt=", 18)) leave_hurt |= atoi(a + 18) & 255;
         else if (!strncmp(a, "--view-sick=", 12)) leave_hurt |= (atoi(a + 12) & 3) << 8;    /* after the first start: 1 four antennas' capture gives nothing any more, 3 nor does two's */
         else if (!strncmp(a, "--view-leave=", 13)) leave_ms = atoi(a + 13);      /* (taken with the transmitter off only) */
-        else if (!strncmp(a, "--view-weigh=", 13)) weigh = atoi(a + 13);          /* ml_weigh.h: 0..3, 4 by turns */
+        else if (!strncmp(a, "--view-part=", 12)) part = atoi(a + 12) & 3;       /* ml_part.h: 0 no, 1 yes, 2 by turns, a burst each */
+        else if (!strncmp(a, "--view-weigh=", 13)) weigh = atoi(a + 13);          /* ml_weigh.h: 0..3, 4 by turns, 5 all four together (ml_joint.h), 6: 3 and 5 by turns */
         else if (!strncmp(a, "--view-cycles=", 14)) cyc_out = a + 14;             /* every burst's numbers: 320 B each */
         else if (!strcmp(a, "--view-bank-wrong")) cap_lost = 1;    /* the captures: banks with words wrong */
         else if (!strcmp(a, "--view-bank-lost")) cap_lost = 2;     /* the captures: bursts that cannot be read */
@@ -2712,6 +2906,7 @@ int cmd_ml_link(int argc, char **argv) {
         else if (!strncmp(a, "--ml-hz=", 8)) ml_hz = atof(a + 8);
         else if (!strncmp(a, "--row0-us=", 10)) row0_us = atof(a + 10);
         else if (!strcmp(a, "--fcc")) fcc = 1;                              /* the FCC channels and powers (ml_channel.h) */
+        else if (!strcmp(a, "--no-auto-channel")) auto_ch = 0;              /* (tests) */
         else if (!strcmp(a, "--auto-channel")) auto_ch = 1;                 /* move with the VTX if the link stays bad */
         else if (!strcmp(a, "--pick-channel")) pick_ch = 1;                 /* with --scan=: call on the quietest */
         else if (!strcmp(a, "--view-wide-plain")) x_plain = 1;          /* bench: disturbed values count like the others */
@@ -2722,6 +2917,9 @@ int cmd_ml_link(int argc, char **argv) {
         else if (!strncmp(a, "--wide-at=", 10)) wide_at = atof(a + 10);
         else if (!strncmp(a, "--wide-n=", 9)) wide_n = atoi(a + 9);
         else if (!strcmp(a, "--wide-rate=44")) wide_44 = 1;
+        else if (!strncmp(a, "--wide-loud=", 12)) { double db = 0; int st = 0; if (sscanf(a + 12, "%lf,%d", &db, &st) != 2 || db < 20 || db > 66 || st < 1 || st > 43) { fprintf(stderr, "ml-link: --wide-loud=DB,STEP\n"); return 2; } wide_loud = st | (int)(pow(10, db / 10) / 16) << 8; }   /* with --wide-quad: kept only once an antenna hears so much */
+        else if (!strncmp(a, "--wide-lpf=", 11)) wide_lpf = atoi(a + 11) & 7;      /* with --wide-quad, the analog filter: 1..3 = 40, 36, 33 MHz wide, +4: without the converter's own */
+        else if (!strcmp(a, "--wide-quad")) wide_q = 1;                            /* all four antennas, 16 bits each: antenna after antenna, 1 ms at 44.8 MS/s */
         else if (!strncmp(a, "--usb-test=", 11)) { usb_test = atoi(a + 11); if (usb_test < 1 || usb_test > 4) bad = 1; }
         else if (!strncmp(a, "--widen-rec=", 12)) widen_rec = atof(a + 12);       /* --wide-out or --dump begin so long after the first call at 40 MHz */
         else if (!strncmp(a, "--widen=", 8)) { char *e; widen_s = strtod(a + 8, &e); if (*e == ',') widen16_s = strtod(e + 1, &e); if (*e || widen_s < 0.5 || widen_s > 60 || widen16_s < 0 || widen16_s > 60) bad = 1; }
@@ -2729,14 +2927,17 @@ int cmd_ml_link(int argc, char **argv) {
         else if (!strncmp(a, "--view-wide-threads=", 20)) { x_threads = atoi(a + 20); if (x_threads < 1 || x_threads > MLWH_THREADS_MOST) bad = 1; }
         else if (!strncmp(a, "--view-wide-passes=", 19)) { x_passes = atoi(a + 19); if (x_passes < 1 || x_passes > 40) bad = 1; }
         else if (!strncmp(a, "--view-wide-only=", 17)) x_only = 1 + atoi(a + 17);     /* the bank in that ring: the others cannot be read, one pass each */
+        else if (!strncmp(a, "--view-wide-ring20=", 19)) x_ring20 = a + 19;
         else if (!strncmp(a, "--view-wide-ring=", 17)) x_ring = a + 17;            /* a recorded bank in place of the air */
         else if (!strncmp(a, "--view-wide-save=", 17)) x_save = a + 17;            /* the first banks, 24 + 13,824 bytes each */
         else if (!strncmp(a, "--view-wide-raw=", 16)) x_raw = a + 16;
         else if (!strncmp(a, "--view-wide-save-n=", 19)) x_save_n = atoi(a + 19);
+        else if (!strncmp(a, "--view-film-hold=", 17)) g_film.hold = atoi(a + 17);
         else if (!strncmp(a, "--view-film=", 12)) film = a + 12;
         else if (!strncmp(a, "--view-wide-play=", 17)) x_play = a + 17;            /* bench: saved banks played in place of what comes out */
         else if (sscanf(a, "--view-wide-spoil=%d,%d,%d,%d", &spoil[0], &spoil[1], &spoil[2], &spoil[3]) >= 2) { }  /* tests: spoiled() */
         else if (sscanf(a, "--view-stay=%d", &stay) == 1) { }                         /* tests: so many changes of channel the VTX does not follow: a pretended one stays, a real one is not told */
+        else if (!strcmp(a, "--view-dsp20")) dsp20 = 1;                            /* 20 MHz corrected on the DSP, as until 0.9.3: to compare */
         else if (!strcmp(a, "--wide")) wide_ok = 1;                                /* "rate 8" and --view-mod=8: 50 Mbit/s in the 40 MHz channel, where the VRX has it */
         else if (!strncmp(a, "--wide-every=", 13)) wide_every = atof(a + 13);
         else if (!strncmp(a, "--wide-out=", 11)) wide_out = a + 11;
@@ -2759,7 +2960,7 @@ int cmd_ml_link(int argc, char **argv) {
     if ((mod != 2 && mod != 4 && mod != 6) || !tables || secs < 1u || secs > 3600u ||   /* (up to an hour: the Avatar mod's session) */ ant > 3u || rms <= 0 || rms > 2000 || fabs(carrier) > 2.0e6 ||
         fabs(period_us - 7163.05) > 5.0 || delay_us <= 1000.0 || delay_us >= period_us - 1000.0 || win_us < 5 || win_us > 300 ||
         hear < 1 || lose < 10 || row0_us < 500.0 || row0_us > 2000.0 || (view && (dump || wide_out)) || (view_dec && (!view || !view_dsp)) ||
-        fabs(ml_hz) > 8.0e6 || view_delay < 0.0 || view_delay > 60.0 || raw_sweeps < 1 || raw_sweeps > 8 || (raw_out && !view) || (raw_long && (!raw_out || view_dec)) || (cap_out && (!view_dec || raw_out || cap_bank < 0 || cap_bank > 3 || cap_n < 1 || cap_n > 64 || cap_ant < 0 || cap_ant > 4 || cap_ant == 3)) || weigh < 0 || weigh > 4 || ml_ant < 0 || ml_ant > 2 || margin < 0 || margin > 20000 || (rb_out && (!view_dec || rb_row < 4 || rb_row > 46 || (rb_row & 1) || rb_n < 1 || rb_n > 32))) {
+        fabs(ml_hz) > 8.0e6 || view_delay < 0.0 || view_delay > 60.0 || raw_sweeps < 1 || raw_sweeps > 8 || (raw_out && !view) || (raw_long && (!raw_out || view_dec)) || (cap_out && (!view_dec || raw_out || cap_bank < 0 || cap_bank > 3 || cap_n < 1 || cap_n > 64 || cap_ant < 0 || cap_ant > 4 || cap_ant == 3)) || weigh < 0 || weigh > 6 || ml_ant < 0 || ml_ant > 2 || margin < 0 || margin > 20000 || (rb_out && (!view_dec || rb_row < 4 || rb_row > 46 || (rb_row & 1) || rb_n < 1 || rb_n > 32))) {
         fprintf(stderr, "usage: fpvos_view ml-link --tables=FILE [--seconds=1..120] [--period-us=X] [--delay-us=X] [--win-us=5..300] "
                         "[--hear=N] [--lose=N] [--vtx=HEX4] [--own=HEX7] [--settings=HEX3] [--quality=HEX2] [--carrier-hz=X] [--mhz=N] "
                         "[--ant=0..3] [--rms=X] [--live-tx [--tx-gain=N]] [--dump=FILE [--dump-at=S]] [--view|--view-now [--view-dsp=0|1] [--row0-us=X] [--view-out=FILE] "
@@ -2774,7 +2975,7 @@ int cmd_ml_link(int argc, char **argv) {
     c->dump_only_at = widen_rec > 0; c->widen_dry = !live;
     c->widen_s = widen_s; c->widen16_s = widen16_s; c->widen_rec = widen_rec;
     if (wide_view) period_us = MLK_T40;
-    c->xw = wide_view; c->x_threads = x_threads; c->x_save_n = x_save_n;
+    c->xw = wide_view; c->dsp20 = dsp20 || !view_dec; c->x_threads = x_threads; c->x_save_n = x_save_n;
     if (x_save && !(c->x_save = fopen(x_save, "wb"))) { fprintf(stderr, "ml-link: cannot write %s\n", x_save); return 1; }
     if (x_raw && !(c->x_raw = fopen(x_raw, "wb"))) { fprintf(stderr, "ml-link: cannot write %s\n", x_raw); return 1; }
     if (x_ring) {
@@ -2783,6 +2984,12 @@ int cmd_ml_link(int argc, char **argv) {
         c->x_ring_n = rf && c->x_ring ? fread(c->x_ring, 1, 716800u, rf) & ~127u : 0u;
         if (rf) fclose(rf);
         if (!c->x_ring_n) { fprintf(stderr, "ml-link: cannot read %s\n", x_ring); return 1; }
+        c->x_rings[0] = c->x_rings[1] = c->x_ring;
+        if (x_ring20) {
+            FILE *nf = fopen(x_ring20, "rb"); uint8_t *nr = malloc(716800u);
+            if (!nf || !nr || (fread(nr, 1, 716800u, nf) & ~127u) != c->x_ring_n) { fprintf(stderr, "ml-link: cannot read %s, or not as long\n", x_ring20); return 1; }
+            fclose(nf); c->x_rings[0] = nr; c->x_ring = c->x_rings[c->xw];
+        }
     }
     memcpy(c->vtx, vtx, 4);
     c->rd_keep = rd_keep; c->heat_add = live ? 0 : heat_add;
@@ -2837,9 +3044,21 @@ int cmd_ml_link(int argc, char **argv) {
     c->view_out = view_out;
     c->view_dec = view_dec;
     c->view_delay_us = (uint64_t)(view_delay * 1e6);
+    c->rule = rule; c->plan_steps = c->plan_ant = -1;
+    if (plan) {
+        FILE *f = fopen(plan, "r"); char l[80];
+        while (f && c->plan_n < 400 && fgets(l, sizeof l, f)) {
+            int ant = -1; const int k = sscanf(l, "%lf %d %d %d %d %d", &c->plan[c->plan_n].at, &c->plan[c->plan_n].steps, &c->plan[c->plan_n].dsp, &c->plan[c->plan_n].rule, &c->plan[c->plan_n].rate, &ant);
+            if (k >= 5) c->plan[c->plan_n++].ant = k == 6 && ant >= 0 && ant < 4 ? ant : -1;
+        }
+        if (f) fclose(f);
+        if (!c->plan_n) { fprintf(stderr, "ml-link: no plan in %s\n", plan); return 1; }
+    }
+    if (joint && !(c->joint = fopen(joint, "wb"))) { fprintf(stderr, "ml-link: cannot write %s\n", joint); return 1; }
+    if (trace && !(c->trace = fopen(trace, "wb"))) { fprintf(stderr, "ml-link: cannot write %s\n", trace); return 1; }
     c->raw_sweeps = raw_sweeps;
     c->raw_long = raw_long;
-    c->weigh = weigh; c->fine = fine; c->cap_n = cap_n; c->cap_bank = cap_bank; c->cap_ant = cap_ant; c->ml_ant = ml_ant; c->margin = margin;
+    c->weigh = weigh; c->fine = fine; c->part = part; c->cap_n = cap_n; c->cap_bank = cap_bank; c->cap_ant = cap_ant; c->ml_ant = ml_ant; c->margin = margin;
     c->skip = skip; c->pool = pool; c->mod = c->mod_dsp = mod; c->rate_on = (live || (mock && auto_ch)) && !fixed; c->mod_bench = mod_bench; c->busy_us = busy; mlr_want(&c->rate, mod, now_us()); c->agc = agc; c->bench = bench; c->follow = follow; c->four = four; c->noalign = noalign; c->late_make = late_make; c->cap_lost = cap_lost;
     c->shift_n = shift_n; for (int i = 0; i < shift_n; i++) c->shift[i] = shift[i];
     c->sweep_n = sweep_n; for (int i = 0; i < sweep_n; i++) c->sweep[i] = sweep[i] < 0 ? 0 : sweep[i] > 43 ? 43 : sweep[i];
@@ -2866,9 +3085,9 @@ int cmd_ml_link(int argc, char **argv) {
     if (dump && !(c->dump = fopen(dump, "wb"))) { fprintf(stderr, "ml-link: cannot write %s\n", dump); return 1; }
     if (wide_out) {
         if (wide_n < 1 || wide_n > 72) { fprintf(stderr, "ml-link: --wide-n=1..72 (the file goes to /tmp, 32 MB)\n"); return 2; }
-        c->wide_want = wide_n; c->wide_out = wide_out; c->wide_44 = wide_44;
+        c->wide_want = wide_n; c->wide_out = wide_out; c->wide_44 = wide_44; c->wide_q = wide_q; c->wide_loud = wide_loud; c->wide_lpf = wide_lpf;
         c->wide_every = wide_every > 0 ? (uint64_t)(wide_every * 1e6) : 0;
-        if (!(c->wide = malloc((size_t)wide_n * (MLK_WIDE_HEAD + MLK_WIDE_BYTES)))) return 1;
+        if (!(c->wide = malloc((size_t)wide_n * (MLK_WIDE_HEAD + (MLK_WIDE_BYTES << wide_q))))) return 1;
     }
     if (dump) {
         c->ring = malloc(sizeof *c->ring * (MLK_PRE + MLK_POST));
@@ -2897,11 +3116,11 @@ int cmd_ml_link(int argc, char **argv) {
         }
         ok = s2_bridge_tune_5g(mhz, 0x104u, &rst, 5000) == 0;
     }
-    if (ok && view && view_dsp && (!view_dec || mld_image_load(c->xw) != 0)) {     /* the burst program, which comes in with the DSP's start */
+    if (ok && view && view_dsp && (!view_dec || mld_image_load(soft(c)) != 0)) {     /* the burst program, which comes in with the DSP's start */
         printf("ml-link: the DSP's burst program could not be staged: the bridge measures the rows itself\n");
         c->view_dsp = c->view_dec = 0;
     }
-    if (ok && c->view_dec) printf("ml-link: Moonlight DSP decode staged (%s); the VTX looked for at %+.0f Hz\n", c->xw ? "ml_burst4w.bin, 40 MHz" : "ml_burst4.bin, ml_cells.bin", ml_hz);
+    if (ok && c->view_dec) printf("ml-link: Moonlight DSP decode staged (%s); the VTX looked for at %+.0f Hz\n", c->xw ? "ml_burst4w.bin, 40 MHz" : soft(c) ? "ml_burst4w.bin, 20 MHz" : "ml_burst4.bin, ml_cells.bin", ml_hz);
     printf("ml-link: radio %s, tuned to %u MHz %s\n", loaded ? "loaded" : "NOT loaded", mhz, ok ? "ok, DSP running" : "FAILED");
     if (ok && view) {   /* before the stream: opening takes a while, and the stream's heartbeat may not wait */
         c->vout = fpvos_video_open(FPVOS_CODEC_HEVC, c->dec_w, c->dec_h, c->lease);
@@ -2916,9 +3135,13 @@ int cmd_ml_link(int argc, char **argv) {
     }
     const uint32_t sel = ant | S2_STREAM_F_RING | S2_STREAM_F_DDC;
     uint32_t got = 0;
-    if (ok && c->view_dec && (c->xw || c->widen_s > 0 || c->wide_ok)) {      /* the threads that correct at 40 MHz: ahead of ordinary ones, behind the link */
-        if (mlwh_start(&c->xp, c->x_threads, x_passes, 1) != 0) { printf("ml-link: no threads for 40 MHz\n"); if (c->wide_ok) c->wide_ok = 0, mlw_want(&c->w, 0); else ok = 0; }
-        else c->xp.only = x_only, c->xp.plainly = x_plain, printf("ml-link: %d threads correct at 40 MHz%s\n", c->xp.n, c->xp.plain ? ", at ordinary priority" : "");
+    if (ok && c->view_dec && (soft(c) || c->widen_s > 0 || c->wide_ok)) {      /* the threads that correct: ahead of ordinary ones, behind the link */
+        if (mlwh_start(&c->xp, c->x_threads, x_passes, 1) != 0) {     /* (then 20 MHz on the DSP) */
+            printf("ml-link: no threads to correct with\n");
+            if (c->wide_ok) c->wide_ok = 0, mlw_want(&c->w, 0);
+            if (c->xw || c->widen_s > 0) ok = 0; else if (soft(c)) c->dsp20 = 1, ok = mld_image_load(0) == 0;
+        }
+        else c->xp.only = x_only, c->xp.plainly = x_plain, printf("ml-link: %d threads correct%s\n", c->xp.n, c->xp.plain ? ", at ordinary priority" : "");
     }
 
     if (ok && hunt_n) {
@@ -3028,8 +3251,8 @@ again:
         c->hop = 0; c->hunt_until = c->t0_us + (uint64_t)(c->hunt_each * 1e6); c->hunt_most = c->t0_us + 15000000u;
         struct sched_param rt = { .sched_priority = 3 };        /* the radio first; then the pictures' way through the decoder (2, video_out.c), then the error correction (1) */
         if (sched_setscheduler(0, SCHED_FIFO, &rt) != 0) (void)setpriority(PRIO_PROCESS, 0, -10);
-        s2_stream_wait_ms = c->xw ? 1 : 2;
-        s2_stream_wake_fd = c->xw && c->xp.jobs ? c->xp.wake : -1;
+        s2_stream_wait_ms = soft(c) ? 1 : 2;
+        s2_stream_wake_fd = soft(c) && c->xp.jobs ? c->xp.wake : -1;
         int sr = s2_bridge_stream_duplex(sel, S2_DUPLEX_CONTINUOUS, mlk_slot_cb, c, mlk_pull_one, c, &g_stop, &got, 5000);
         rt.sched_priority = 0;
         (void)sched_setscheduler(0, SCHED_OTHER, &rt);
@@ -3075,19 +3298,19 @@ again:
                 printf("ml-link: tuned to %u MHz %s, %.0f ms after the stream's end\n", mhz, ok ? "ok" : "FAILED", (double)(now_us() - t) / 1e3);
             }
             if (ok && c->view_dec) {                /* Moonlight mode is asked for anew once linked, with the other width's program */
-                c->xw = c->wide_on; c->xw_sent = 0;
+                c->xw = c->wide_on; c->xw_sent = 0; if (c->x_ring) c->x_ring = c->x_rings[c->xw];
                 c->view = c->widen_dry && !c->mock ? 2 : 1; c->view_asked = c->view_on = c->x_on = c->step_sent = c->four_sent = c->view_back = 0;
                 c->mod_sent = 0; c->x_none = c->x_seek = c->x_read = 0; c->x_dead = c->x_like = 0u; c->x_ok = c->d_ok; c->x_ring_at = 0; c->v_cycles = 0; c->block_us = 0; c->ml_us = 0;
                 if (c->widen_s > 0) { if (c->xw) { c->vrx.top = 4; c->mod = 6; } }
                 else {                                  /* the full rate; after a loss for the signal's sake one less first */
-                    if (c->mv.step == 2 && c->mv.keep) mlr_moved(&c->rate, MLR_SETTLE_MOVE, now_us()); else mlr_want(&c->rate, c->rate.want, now_us());   /* (moved and still linked: the VTX sends as it did until it hears of another) */
+                    if (c->mv.step == 2 && c->mv.keep) mlr_moved(&c->rate, MLR_SETTLE_MOVE, now_us()); else { mlr_want(&c->rate, c->rate.want, now_us()); c->slow_first = c->xw && c->again; }   /* (moved and still linked: the VTX sends as it did until it hears of another) */
                     if (!c->xw && c->w.weak && c->rate.want == 6) mlr_to(&c->rate, 4, now_us());
                     c->mod = c->rate.now; c->vrx.top = c->mod / 2 + 1;
                 }
-                if (c->xw) c->rate.settle = MLR_SETTLE_NEW;         /* gains and the rows' place are found first: not the rate's fault */
-                c->mod_mark = 0; c->mod_dsp = c->mod; c->rd_on = 0;
+                if (soft(c)) c->rate.settle = MLR_SETTLE_NEW;         /* gains and the rows' place are found first: not the rate's fault */
+                c->mod_mark = 0; c->mod_dsp = c->mod; mdt_new(&c->dt); c->rd_on = 0;
                 mlp_reset(&c->pics);                                /* its pictures begin anew */
-                const int rc = mld_image_load(c->xw);
+                const int rc = mld_image_load(soft(c));
                 printf("ml-link: %6.2f s  the DSP's program for %d MHz %s, %.0f ms after the stream's end\n", (double)(now_us() - t0) / 1e6, c->xw ? 40 : 20, rc == 0 ? "staged" : "NOT staged", (double)(now_us() - t) / 1e3);
                 ok = rc == 0;
             }
@@ -3131,6 +3354,7 @@ again:
             printf("ml-decode: bank %d of the cycle: sent %u, unpacked %u, corrected %u, words failing %.1f a bank\n", k, c->d_kin[k], c->d_kseen[k], c->d_kok[k], c->d_kseen[k] ? (double)c->d_kbad[k] / c->d_kseen[k] : 0.0);
         printf("ml-decode: banks %u, corrected %u, video %u bytes, %u pictures made, %u dropped, %u slow at the panel, %u gaps in the bank numbers\n",
                c->d_banks, c->d_ok, c->d_video, c->d_pics, c->q_dropped, c->q_slow, c->d_gaps);
+        printf("ml-still: over 60 ms without a new picture: %u times, %.2f s in all, the longest %.2f s\n", c->still_many, c->still_all, c->still_most);
         printf("ml-pics: blocks that came again and were missing, by how many behind the newest:"); for (int i = 0; i < 17; i++) if (c->pics.behind[i]) printf(" %d%s: %u", i, i == 16 ? " or more" : "", c->pics.behind[i]);
         printf("\n");
         printf("ml-pics: blocks %u, sent again %u (in time for a hole %u, too late %u), lost %u, used in part %u | pictures %u (%u key, %u of them mended), strips filled %u, not started %u, odd units %u\n", c->pics.blocks, c->pics.doubles, c->pics.mended, c->pics.late, c->pics.lost, c->pics.parts,
@@ -3143,6 +3367,8 @@ again:
     if (c->dm) { fclose(c->dm); printf("ml-dmem: %u dumps written\n", c->dm_got); }
     if (c->rb) { fclose(c->rb); printf("ml-readback: %u written\n", c->rb_got); }
     if (c->cyc) fclose(c->cyc);
+    if (c->joint) fclose(c->joint);
+    if (c->trace) fclose(c->trace);
     if (c->cap) { fclose(c->cap); printf("ml-capture: %u banks written\n", c->cap_got); }
     if (c->raw) { fclose(c->raw); printf("ml-view: %u raw windows written (%u too late to copy)\n", c->raw_n, c->raw_late); }
     if (c->osd_open) fpvos_osd_link_close(&c->osd_link);
@@ -3156,7 +3382,7 @@ again:
     if (c->wide && c->wide_got && !c->wide_every) {
         FILE *wf = fopen(c->wide_out, "wb");
         int whole = 0;
-        if (wf) { whole = (int)fwrite(c->wide, MLK_WIDE_HEAD + MLK_WIDE_BYTES, (size_t)c->wide_got, wf); if (fclose(wf) != 0) whole = -1; }
+        if (wf) { whole = (int)fwrite(c->wide, MLK_WIDE_HEAD + (MLK_WIDE_BYTES << c->wide_q), (size_t)c->wide_got, wf); if (fclose(wf) != 0) whole = -1; }
         printf("ml-link: %d of %d snapshots written to %s%s\n", whole, c->wide_got, c->wide_out, whole == c->wide_got ? "" : " FAILED (memory full?)");
     } else if (c->wide) printf("ml-link: no snapshot came (asked %d, back %d)\n", c->wide_asked, c->wide_back);
     if (c->dump) fclose(c->dump);

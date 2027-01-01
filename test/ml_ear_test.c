@@ -1,82 +1,92 @@
-/* ml_ear.h with a VTX that hears nothing any more but at one place or carrier.     SPDX-License-Identifier: AGPL-3.0-or-later */
+/* ml_ear.h with a VTX that behaves as the live ones do: it answers a call that it hears within two cycles, sends its last report every third cycle until it hears another, and drops the
+ * link 2.00 s after the last one.     SPDX-License-Identifier: AGPL-3.0-or-later */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "ml_ear.h"
 static int bad, n;
 #define IS(x, ...) do { n++; if (!(x)) { if (bad++ < 12) { printf("WRONG: "); printf(__VA_ARGS__); printf("\n"); } } } while (0)
 #define CYCLE 6969u
-/* the VTX: hears a call within w samples and f Hz of where it listens; then it listens there, within 60 samples and 3 kHz */
-typedef struct { double at, hz, w, f; uint64_t heard, word; int due; } vtx;
-static int hears(vtx *v, double at, double hz, uint64_t now) {
-    if (at - v->at > v->w || v->at - at > v->w || hz - v->hz > v->f || v->hz - hz > v->f) return 0;
-    v->at = at; v->hz = hz; v->w = 60; v->f = 3000; v->heard = now;
-    return 1;
-}
-/* 1 s in the way, then it listens at (at, hz). -> 1 kept; when: s after the end until its first word; how: calls until found */
-static int run(double at, double hz, double w, double f, int lag, int lose, double secs, double *when, int *found, int *ordered) {
-    ml_ear e; mle_new(&e); vtx v = { 0, 0, 60, 3000, 0, 0, -1 };
-    uint64_t now = 1000000, right = 0, gone_us = 0; int lead = 0, gone = 0, was = 1; mle_try t = { 0, 0 };
-    *when = -1; *found = -1; *ordered = 0;
-    const uint64_t from = now + 5000000 + (uint64_t)(rand() % 200000), to = from + (uint64_t)(secs * 1e6);
-    for (; now < to + 5000000; now += CYCLE) {
-        const int in = now >= from && now < to;
-        if (now >= to && was) { v.at = at; v.hz = hz; v.w = w; v.f = f; was = 0; }
-        t = mle_call(&e, now - right < 100000);
-        lead = e.on > 0;
-        if (e.on && now < to && *found < 0) *found = -9;
-        if (e.on == 4) { if (*found < 0) *found = (int)((now - to) / CYCLE); e.on = 0; v.at -= t.at; lead = 0; t.at = 0; }      /* the schedule goes there */
-        if (!in && hears(&v, t.at, t.hz, now) && v.due < 0 && now - v.word > 107000) v.due = 3 + rand() % (lag - 2);
-        if (now - v.heard > 2000000) { gone_us = now; break; }
-        const int word = v.due > 0 && --v.due == 0;
-        if (word) v.due = -1, v.word = now;
-        if (in) { gone++; continue; }
-        for (int k = 0; k < 4; k++) if (rand() % 100 >= lose) { mle_right(&e, right && now - right > 250000, now); right = now; gone = 0; }
-        if (word) { if (now >= to && *when < 0) *when = (now - to) / 1e6; mle_word(&e, now); }                                          /* (in front of a bank's video) */
-        if (getenv("SHOW") && now >= to) printf("%.3f on %d call %+d %+d; listens %+.0f %+.0f +-%.0f; word %d, rights %d, cand %d half %d sure %d\n", (now - to) / 1e6, e.on, t.at, t.hz, v.at, v.hz, v.w, word, e.rights, e.cand_n, e.half, e.sure);
-        if (!e.on && mle_deaf(&e)) mle_start(&e);
-        if (now >= to && now < v.heard + 2000000 && *when < 0 && !mle_unsure(&e, now)) (*ordered)++;
+static double u(void) { return (rand() + .5) / (RAND_MAX + 1.); }
+typedef struct { int kept, seen, asked; double first; } res;
+/* so long in the way, then it listens at (at, hz), so wide; lose: of 100 banks */
+static res run(double at, double hz, double w, double f, double secs, int lose) {
+    ml_ear e; memset(&e, 0, sizeof e); res r = { 1, 1, 0, -1 }; uint64_t now = 1000000, right = 0, heard = now, rep_at = 0, rec_at = 0; uint32_t rep = 1, rec = 0;
+    int errs = 0, missed = 0, since = 0, was = 0, gone = 0, ans = 0; double sched = 0, wat = 0, whz = 0, ww = 60, wf = 3000; mle_try pipe[2] = { { 0, 0 }, { 0, 0 } };
+    const uint64_t from = now + 5000000 + (uint64_t)(u() * 2e5), to = from + (uint64_t)(secs * 1e6);
+    for (; now < to + 8000000; now += CYCLE) {
+        const int in = now >= from && now < to, dead = now - heard > 2000000u;
+        if (now >= to && !was) { was = 1; wat = at; whz = hz; ww = w; wf = f; }
+        mle_try t = mle_call(&e, now - right < 30000u, now); if (e.on == 4) { sched += e.found.at; mle_there(&e, now); t.at = 0; t.hz = (int16_t)e.hz; }
+        const mle_try c = pipe[0]; pipe[0] = pipe[1]; pipe[1] = t; pipe[1].at = (int16_t)(t.at + sched);
+        const int h = !in && !dead && fabs(c.at - wat) <= ww && fabs(c.hz - whz) <= wf;
+        if (h) { heard = now; wat = c.at; whz = c.hz; ww = 60; wf = 3000; missed -= missed > 0; if (now - rec_at > 100000) { rec_at = now; ans = 2; } if (now - rep_at > 150000) { rep_at = now; rep++; errs = missed; since = 0; } } else if (missed < 255) missed++;
+        if (dead) { r.kept = 0; if (++gone == 6) { r.seen = mle_dropped(&e, right, gone, now); break; } continue; }
+        if (in) continue;
+        int got = 0; for (int k = 0; k < 4; k++) if (u() * 100 >= lose) { mle_right(&e, right && now - right > 250000u, now); right = now; got = 1; }
+        const int says = ans && !--ans, reports = since % 3 == 0 && (since == 0 || now - heard > 20000); since++;
+        if (got && says) { (void)mle_word(&e, now, 0, ++rec, 0); if (was && r.first < 0) r.first = (now - to) / 1e6; }
+        if (got && reports) (void)mle_word(&e, now, 1, rep, errs);
+        if (!e.on && mle_deaf(&e)) mle_start(&e, now);
+        if (was && now - heard > 300000 && !mle_unsure(&e, now)) r.asked++;
     }
-    (void)lead;
-    if (gone_us) { gone = 4; IS(mle_dropped(&e, right, gone, right + 4 * CYCLE + 3000), "the drop is not seen: told %.3f s before the last bank, %d banks", (right - e.told_us) / 1e6, e.rights); }
-    return !gone_us;
+    return r;
+}
+static void feed(ml_ear *e, uint64_t *now, int cycles, int words) {
+    static uint32_t is = 1000; for (int i = 0; i < cycles; i++, *now += CYCLE) { for (int k = 0; k < 4; k++) mle_right(e, 0, *now); if (words && i % 15 == 0) (void)mle_word(e, *now, 0, ++is, 0); }
 }
 int main(void) {
-    srand(3);
-    if (getenv("SHOW")) { double w; int f, o; for (int i = 0; ; i++) { srand((unsigned)i); const double at = rand() % 281 - 140; char *was = getenv("SHOW"); unsetenv("SHOW"); srand((unsigned)i); (void)rand(); const int k = run(at, 0, 20, 1500, 6, 1, 1.0, &w, &f, &o); setenv("SHOW", was, 1); if (!k) { srand((unsigned)i); (void)rand(); printf("number %d, at %.0f\n", i, at); run(at, 0, 20, 1500, 6, 1, 1.0, &w, &f, &o); return 0; } if (i > 5000) return 0; } }
-    ml_ear e; mle_new(&e); double when; int found, ordered;
-    { int t0 = 0, f0 = 0, z = 0; for (uint32_t i = 0; i < MLE_ROUND; i++) { const mle_try t = mle_nth(i); t0 += t.at && !t.hz; f0 += t.hz && !t.at; z += !t.at && !t.hz; IS(t.at <= MLE_REACH && t.at >= -MLE_REACH && t.at % 4 == 0, "try %u at %d", i, t.at);
-          for (uint32_t k = 0; k < i; k++) IS(!(t.at || t.hz) || !mle_same(t, mle_nth(k)), "try %u is %u again", i, k); }
-      IS(t0 == 24 && f0 == 18, "%d places, %d carriers, %d ours", t0, f0, z); printf("a round: %d places, %d carriers, %d ours, %d of both\n", t0, f0, z, (int)MLE_ROUND - t0 - f0 - z); }
-    /* it hears all along: nothing is tried, but in pauses; no false alarm with banks lost */
+    srand(3); ml_ear e; memset(&e, 0, sizeof e); uint64_t now = 1000000;
+    for (uint32_t i = 0; i < MLE_TONES + MLE_ROUND; i++) { const mle_try t = mle_nth(i); IS(t.at <= MLE_REACH && t.at >= -MLE_REACH && t.at % 4 == 0 && t.hz <= 22000 && t.hz >= -22000, "try %u at %d, %d", i, t.at, t.hz); if (i < MLE_TONES || (i - MLE_TONES) % MLE_MIX == MLE_MIX - 1) IS(!t.at && t.hz % MLE_TONE == 0, "try %u is not a whole tone off", i); }
+    { int own = 0; for (uint32_t i = 0; i < 64; i++) own += !mle_nth(i).at && !mle_nth(i).hz; IS(own >= 6, "only %d of 64 tries are our own call", own); }
+    /* it hears all along: no false alarm, with banks lost too */
     for (int lose = 0; lose <= 60; lose += 20) {
-        mle_new(&e); uint64_t now = 1; int alarms = 0; double next = 0;
-        for (int i = 0; i < 400000; i++, now += CYCLE) {
-            for (int k = 0; k < 4; k++) if (rand() % 100 >= lose) { mle_right(&e, 0, now); if (now / 1e6 >= next) { mle_word(&e, now); next = now / 1e6 + .06 + rand() % 60 / 1e3; } }
-            if (mle_deaf(&e)) { alarms++; mle_word(&e, now); }
+        memset(&e, 0, sizeof e); int alarms = 0; double next = 0; uint32_t is = 0; now = 1;
+        for (int i = 0; i < 400000; i++, now += CYCLE) for (int k = 0; k < 4; k++) if (rand() % 100 >= lose) {
+            mle_right(&e, 0, now); if (now / 1e6 >= next) { const int rep = rand() % 5 < 2; (void)mle_word(&e, now, rep, ++is / 2, 0); next = now / 1e6 + .06 + rand() % 60 / 1e3; }      /* (each second one says the same again) */
+            if (mle_deaf(&e)) { alarms++; e.rights = e.same = 0; }
         }
         IS(!alarms, "%d of 100 banks lost: %d false alarms in 46 minutes", lose, alarms);
     }
-    /* one that never sends a word is not called deaf */
-    mle_new(&e); for (int i = 0; i < 100000; i++) mle_right(&e, 0, 1000u * (unsigned)i);
+    memset(&e, 0, sizeof e); for (int i = 0; i < 100000; i++) mle_right(&e, 0, 1000u * (unsigned)i);
     IS(!mle_deaf(&e) && !mle_unsure(&e, 200000000u), "a VTX without reports is taken for deaf");
-    /* deaf after 1 s, 1.3 s: where it listens, how wide */
-    static const double W[4] = { 8, 12, 20, 40 };
-    for (int s = 0; s < 2; s++) for (int kind = 0; kind < 2; kind++) for (int w = 0; w < 4; w++) {
-        int kept = 0, all = 0, orders = 0, most = 0; double sum = 0, worst = 0;
-        for (int i = 0; i < 1000; i++) {
-            const double at = kind ? 0 : rand() % 281 - 140, hz = kind ? rand() % 24001 - 12000 : 0;
-            const int k = run(at, hz, kind ? 12 : W[w], kind ? 60 * W[w] : 1500, 6, 1, s ? 1.3 : 1.0, &when, &found, &ordered);
-            all++; kept += k; orders += ordered; if (k && when >= 0) { sum += when; if (when > worst) worst = when; } if (found > most) most = found;
-        }
-        printf("%.1f s in the way, listens at another %s, +-%.0f %s: kept %d of %d; its word after %.2f s, at most %.2f; found after %d calls at most\n", s ? 1.3 : 1.0, kind ? "carrier" : "place", kind ? 60 * W[w] : W[w], kind ? "Hz" : "samples", kept, all, sum / (kept ? kept : 1), worst, most);
-        if (w > 0 && !s && !kind) IS(kept == all, "not kept: %d of %d", all - kept, all);
-        if (w > 1 && !s && kind) IS(kept == all, "not kept: %d of %d", all - kept, all);
-        IS(!orders, "%d cycles in which something could be ordered of a deaf one", orders);
+    /* the same report again and again is no word, and tells within 0.1 s that it is deaf; the search does not end with it */
+    memset(&e, 0, sizeof e); now = 1000000; feed(&e, &now, 400, 1); (void)mle_word(&e, now, 1, 77, 0); { const uint64_t told = e.told_us; now += 1000000; mle_right(&e, 1, now); int c = 0;
+        while (!mle_deaf(&e) && c < 40) { mle_right(&e, 0, now); if (c % 3 == 0) IS(!mle_word(&e, now, 1, 77, 0), "the same report is a word"); now += CYCLE; c++; } IS(c <= 18, "deaf is seen after %d cycles", c); IS(e.told_us == told, "the last word has moved");
+        mle_start(&e, now); for (int i = 0; i < 20; i++) { (void)mle_call(&e, 1, now); (void)mle_word(&e, now, 1, 77, 0); now += CYCLE; } IS(e.on == 1 && e.sent == 20, "an old report ends the search"); }
+    /* after an obstacle a new report without missed calls is from before it */
+    memset(&e, 0, sizeof e); now = 1000000; feed(&e, &now, 400, 1); now += 1000000; mle_right(&e, 1, now); IS(!mle_word(&e, now, 1, 78, 0) && e.gap, "a report from before the obstacle counts"); IS(!mle_word(&e, now, 1, 79, 200) && e.gap, "one word is enough after an obstacle: it can be from before"); IS(mle_word(&e, now, 0, 4, 0) && !e.gap, "the second one does not count");
+    /* the same link record again within two cycles: once */
+    IS(mle_word(&e, now + 1000, 0, 5, 0) && !mle_word(&e, now + 8000, 0, 5, 0) && !mle_word(&e, now + 200000, 0, 5, 0) && mle_word(&e, now + 210000, 0, 6, 0), "a link record that comes twice");
+    /* a deaf one that says its last link record again and again (live 2026-12-30: 37 and 73 times) */
+    memset(&e, 0, sizeof e); now = 1000000; feed(&e, &now, 400, 1); { const uint64_t told = e.told_us; now += 1000000; mle_right(&e, 1, now); int c = 0; while (!mle_deaf(&e) && c < 40) { mle_right(&e, 0, now); (void)mle_word(&e, now, 0, 4242, 0); now += CYCLE; c++; } IS(c <= 18 && e.told_us == told, "deaf with a link record is seen after %d cycles", c); }
+    /* nothing seen: no try is used up; a second obstacle: from the beginning */
+    mle_start(&e, now); (void)mle_call(&e, 1, now); { const uint32_t at = e.n; for (int i = 0; i < 50; i++) (void)mle_call(&e, 0, now); IS(e.n == at && e.sent == at, "tries used up in the dark"); }
+    e.on = 2; e.cand_n = 3; mle_right(&e, 1, now); IS(e.on == 1 && !e.cand_n && !e.sent, "a second obstacle goes on with the old candidates");
+    /* found one tone lower: the calls stay there, then go back by a step a word, and never further than the band */
+    memset(&e, 0, sizeof e); now = 1000000; feed(&e, &now, 400, 1); e.on = 4; e.found = (mle_try){ 0, -MLE_TONE }; mle_there(&e, now); IS(mle_call(&e, 1, now).hz == -MLE_TONE, "not on the carrier found");
+    { int most = 0, last = e.hz; for (int i = 0; i < 1500; i++) { feed(&e, &now, 1, i % 15 == 0); const int h = mle_call(&e, 1, now).hz; if (abs(h - last) > most) most = abs(h - last); last = h; } IS(!last && most <= MLE_BACK_HZ, "back to %d Hz, by up to %d", last, most); }
+    e.hz = -2 * MLE_TONE; e.on = 1; e.n = 0; for (int i = 0; i < 400; i++) { const int h = mle_call(&e, 1, now).hz; IS(h <= MLE_FAR && h >= -MLE_FAR, "a call at %d Hz", h); }
+    /* deaf: where it listens, how wide */
+    static const double AT[7] = { 0, 40, -60, 0, 0, 48, -40 }, HZ[7] = { 0, 0, 0, -10938, 10938, 4500, -6000 };
+    for (int k = 0; k < 7; k++) for (int s = 0; s < 2; s++) {
+        int kept = 0, asked = 0; double sum = 0; for (int i = 0; i < 300; i++) { const res r = run(AT[k] + u() * 20 - 10, HZ[k] + u() * 600 - 300, 40, 1800, s ? 1.3 : 1, i % 2 ? 1 : 25); kept += r.kept; asked += r.asked > 0; sum += r.first < 0 ? 0 : r.first; IS(r.kept || r.seen, "a drop is not seen"); }
+        printf("%.1f s in the way, listens at %+.0f samples, %+.0f Hz: kept %d of 300, its word after %.2f s\n", s ? 1.3 : 1., AT[k], HZ[k], kept, sum / 300);
+        IS(kept >= (k > 4 ? s ? 150 : 240 : k > 2 || !k ? 300 : s ? 250 : 280), "%d of 300 kept", kept); IS(asked <= 40, "asked of a deaf one: %d", asked);
     }
-    /* it hears nothing whatever we try */
-    { int k = 0; for (int i = 0; i < 200; i++) k += run(5000, 0, 10, 100, 6, 1, 1.0, &when, &found, &ordered); IS(!k, "kept %d times by magic", k); }
-    /* it hears us at once */
-    { int k = 0; double worst = 0; for (int i = 0; i < 200; i++) { k += run(0, 0, 60, 3000, 14, 1, 1.0, &when, &found, &ordered); if (when > worst) worst = when; IS(found < 0 && found != -9, "searched though it hears us (%d), its word after %.3f s", found, when); } IS(k == 200, "lost %d times", 200 - k); printf("it hears us at once: its word after %.2f s at most, nothing tried\n", worst); }
+    { int k = 0, s = 0; for (int i = 0; i < 300; i++) { const res r = run(5000, 0, 10, 100, 1, i % 2 ? 1 : 25); k += r.kept; s += r.seen; } IS(!k, "kept %d times by magic", k); IS(s >= 297, "%d of 300 drops seen at once", s); }
+    /* old blocks again and again: deaf after something was in the way, whatever the number it stops at; new ones, sent twice or with holes: not */
+    for (int start = 0; start < 256; start += 5) for (int kind = 0; kind < 4; kind++) {
+        ml_ear e; memset(&e, 0, sizeof e); e.known = 1; uint64_t now = 5000000; int at = -1, seq = start;
+        mle_right(&e, 1, now);
+        for (int i = 0; i < 60; i++) {
+            if (i) mle_right(&e, 0, now);
+            const int q = kind == 0 ? start + i % 4 : kind == 1 ? seq++ : kind == 2 ? start + i / 2 : (seq += i % 7 ? 1 : 9);
+            (void)mle_number(&e, q & 255); if (at < 0 && mle_deaf(&e)) at = i; now += 1742;
+        }
+        IS(kind ? at < 0 : at >= MLE_STILL && at <= MLE_STILL + 4, "blocks of kind %d from %d: deaf after %d banks", kind, start, at);
+    }
+    { ml_ear e; memset(&e, 0, sizeof e); e.known = 1; for (int i = 0; i < 60; i++) { mle_right(&e, 0, 1000000 + 1742u * (unsigned)i); (void)mle_number(&e, i & 3); } IS(!mle_deaf(&e), "nothing was in the way: old blocks alone are no reason"); }
     printf("%d of %d right\n", n - bad, n);
     return bad != 0;
 }

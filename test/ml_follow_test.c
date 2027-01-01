@@ -66,6 +66,19 @@ int main(void) {
     for (int l = 0; l <= 60; l += 20) { const result r = run(0, 0, 40, 1, 0, l, 60); IS(r.linked && !r.moves, "nothing in the way, %d of 100 lost: moved %d times", l, r.moves); }
     for (double v = -60; v <= 60; v += 30) { const result r = run(1, 1, 400, 1, v, 0, 30); IS(r.linked && abs(r.moved) < 200, "at %.0f m/s: moved by %d", v, r.moved); printf("at %+.0f m/s, 1 s in the way, it hears us all along: moved by %+d in %d, %s\n", v, r.moved, r.moves, r.heard ? "seen that it hears us" : "no need"); }
     for (double g = .3; g < 1.6; g += .3) { const result r = run(g, 0, 40, 1, 0, 0, 12); IS(r.linked && abs(r.moved) <= 26, "no drift, gap %.1f: moved by %d", g, r.moved); }
+    /* a deaf VTX being looked for: its rows run away by its own clock and jump to calls it hears; the radio core follows by 48 every eighth cycle, up to 400 */
+    for (int v = -300; v <= 300; v += 100) for (int jump = 0; jump <= 44; jump += 44) for (int seen = 0; seen < 2; seen++) {
+        mlf_search k; mlf_seek(&k, 205); double rows = 205, place = 205, most = 0; int moved = 0, wait = 0, by = 0;
+        for (int c = 0; c < 430; c++) {
+            if (wait && !--wait) { rows -= by; place -= by; moved += by; }
+            rows += v * .006969; if (jump && c % 40 == 20) rows += c % 80 == 20 ? jump : -jump;
+            if (c % 8 == 0) { double d = rows - place; place += d > 48 ? 48 : d < -48 ? -48 : d; if (place > 400) place = 400; if (place < -400) place = -400; }
+            const int g = mlf_seeking(&k, seen ? 1 : c % 3 != 0 || 1, place, 0); if (g) { by = g; wait = 2; }
+            if (fabs(rows - 205) > most) most = fabs(rows - 205);
+        }
+        IS(most < 110, "deaf, %d samples a second, jumps of %d: up to %.0f samples from their place", v, jump, most); IS(abs(v) < 100 || moved * v > 0, "moved by %d at %d", moved, v);
+    }
+    { mlf_search k; mlf_seek(&k, 60); int m = 0; for (int c = 0; c < 300; c++) m |= mlf_seeking(&k, 0, 400, 0) != 0; IS(!m, "moved though its rows do not stand out"); }
     printf("%d of %d right\n", n - bad, n);
     return bad != 0;
 }

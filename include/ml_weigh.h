@@ -6,10 +6,15 @@
 #define ML_WEIGH_H
 #include <stdint.h>
 #include "fpvos_combine.h"
-enum { MLW_QUIET, MLW_FLOOR, MLW_EVEN, MLW_BURST, MLW_TURNS };   /* the quiet row alone; -21 dB of the signal more; -9 dB: nearly alike; and what the others do not hear; by turns, a burst each */
+enum { MLW_QUIET, MLW_FLOOR, MLW_EVEN, MLW_BURST, MLW_TURNS, MLW_JOINT, MLW_AB };   /* the quiet row alone; -21 dB of the signal more; -9 dB: nearly alike; and what the others do not hear; by turns, a burst each; all four together against what they hear alike (ml_joint.h); BURST and JOINT by turns */
 static inline uint32_t mlw_root(uint32_t v) { uint32_t r = 0u, b = 1u << 30; while (b > v) b >>= 2; while (b) { if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1; b >>= 2; } return r; }
 /* r: the burst's first row; q: the quiet row, its powers are raised */
-static inline void mlw_noise(uint32_t how, const fpvos_comb_cov *r, fpvos_comb_cov *q, uint32_t n) {
+#ifdef __clang__
+#define MLW_SMALL __attribute__((noinline, minsize, unused))   /* once a burst; the radio core's fast memory is nearly full */
+#else
+#define MLW_SMALL __attribute__((noinline, unused))
+#endif
+static MLW_SMALL void mlw_noise(uint32_t how, const fpvos_comb_cov *r, fpvos_comb_cov *q, uint32_t n) {
     if (how == MLW_QUIET || how >= MLW_TURNS) return;
     for (uint32_t i = 0u; i < n; i++) q->p[i] += r->p[i] >> (how == MLW_EVEN ? 3 : 7);
     if (how != MLW_BURST || n != 4u) return;

@@ -47,7 +47,7 @@ int main(void) {
       NEW; RUN(air, 10, 0); RUN(air, 5, c == AT(5770) ? 60 : 0); OK(moves == 1 && t < .3, "60 %% lost: %d move after %.2f s", moves, t);
       NEW; RUN(air, 10, 0); { mlc_now z = air; z.noisy = 1; RUN(z, 5, c == AT(5770) ? 100 : 0); } OK(moves == 1 && t < .1, "nothing comes any more, the noise up: %d move after %.2f s", moves, t);
       NEW; RUN(air, 10, 0); RUN(air, 5, c == AT(5770) ? 100 : 0); OK(moves == 1 && t < .1, "nothing comes, no noise: %d move after %.2f s", moves, t);
-      NEW; RUN(air, 10, 0); { mlc_now z = air; z.fade = 1; RUN(z, 5, c == AT(5770) ? 100 : 0); } OK(moves == 1 && t > .4 && t < .55, "nothing comes and the signal is down: %d move after %.2f s", moves, t);
+      NEW; RUN(air, 10, 0); { mlc_now z = air; z.fade = 1; RUN(z, 5, c == AT(5770) ? 100 : 0); } OK(moves == 1 && t > 1.3 && t < 1.6, "nothing comes and the signal is down: the last thing to try, %d move after %.2f s", moves, t);
       NEW; RUN(air, 10, 0); { mlc_now z = air; z.fade = 1; RUN(z, 5.0, 25); } OK(!moves, "25 %% lost with the signal down: left to the rate's rule");
       NEW; RUN(air, 10, 0); RUN(air, .07, 100); RUN(air, 30, 0); OK(!moves, "nothing for 70 ms, then well again: stays");
       NEW; RUN(air, 10, 0); RUN(air, 30, c == AT(5770) ? 5 : 0); OK(!moves, "5 %% lost while armed: stays");

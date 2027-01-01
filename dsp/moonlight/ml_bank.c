@@ -178,6 +178,30 @@ static int scale_of(uint32_t gsum) {
     return (int)(num / (by > 9376 ? by : 9376)); /* the division wants more than num / 2^15 */
 }
 
+#if defined ML_40MHZ && !defined MB_TUNE
+/* Rows that something else was on are to be believed less than the others, not less than a fixed limit: a signal that is weak all over has the same noise in every row, was halved four times
+ * (until 0.8.7) and then rounded to five bits: nothing but zeros, and QPSK reached no further than 16-QAM (measured 2026-12-30). So: how many of six levels, each half of the one before, a pair's noise
+ * is over, less those of the quietest pair of the twelve before (a new group with each burst). A floor that is too high costs nothing, one that is too low the bank: at most one, when the signal
+ * gets weaker at once. The DSP keeps these three between its jobs as well */
+static int s_least, s_floor, s_left;
+/* The other way (the job's flag 16): all of a burst's pairs have the scale of the one with the least gain so far, and none is muted. Each had its own, from the mean of its gains: a Wi-Fi packet on a
+ * third of the band made that mean large and the other two thirds small, and the whole pair was halved up to six times on top, so that rounded to five bits nothing was left of tones nobody had touched
+ * (2027-01-01: 92 % of the words lost at QPSK, none with this). What a part of the band is worth is found on the host, from the values themselves (ml_part.h) */
+int mb_way;
+static uint32_t s_steady;
+static uint32_t mb_steady(uint32_t gsum) { if (!s_steady || gsum < s_steady) s_steady = gsum; return s_steady; }
+static void mb_believed(uint32_t gsum, int *kq) {
+    if (!s_left) { s_floor = s_least; s_least = 6; s_left = 12; }
+    s_left--;
+    int n = 0;
+    for (int i = 0; i < 6; i++) n += (int32_t)(gsum - (s_noise << MB_NOISY >> i)) < 0;
+    if (n < s_least) s_least = n;
+    n -= s_floor;
+    if (s_floor) n = n > 1 ? n + 1 : 1;          /* (one level more may be chance: noise near a level's border) */
+    while (n-- > 0) *kq -= *kq >> 1;
+}
+#endif
+
 /* The pair job in the DSP's two passes, on its arrays (dsp/moonlight/ml_pair_dsp.py runs the same on fpvOS's CEVA simulator):
  * pass 1, per place: u, v = the rows with the white signs off (x xor m - m); the conjugates of the Alamouti sums,
  *   zc0 = hA conj(u) + v conj(gB), zc1 = hB conj(u) - v conj(gA), and the gains g0 = |hA|^2 + |gB|^2, g1 = |hB|^2 + |gA|^2 (in the real
@@ -210,13 +234,21 @@ void mb_pair(int p, const mb_ci16 *y0, const mb_ci16 *y1, mb_ci16 (*planes)[ML_B
         g[t][1] = vadd(vmc(hb, hb, ZS), vmc(ga, ga, ZS));
         gsum += (uint32_t)(uint16_t)g[t][0].i + (uint32_t)(uint16_t)g[t][1].i; /* the other half is 0 */
     }
+#if defined ML_40MHZ && !defined MB_TUNE
+    *kq = scale_of(mb_way ? mb_steady(gsum) : gsum);
+#else
     *kq = scale_of(gsum);
+#endif
     /* Rows that something else was on (Wi-Fi, 0.3..0.9 ms: 7 % of the rows, live 2026-12-29) are believed less: from a noise of about -19 dB on half as much, a quarter
      * from -16 on, and so on to a sixteenth. All pairs were believed alike before, and the words' corrections ran out over the wrong bits of a few rows */
 #ifdef MB_TUNE  /* to try other values from outside */
     for (int i = 0; i < mb_steps; i++) if ((int64_t)gsum - (((int64_t)s_noise << mb_noisy) >> i) < 0) *kq -= *kq >> mb_by;
 #else
+#ifdef ML_40MHZ
+    if (!mb_way) mb_believed(gsum, kq);
+#else
     for (int i = 0; i < 4; i++) if ((int32_t)(gsum - (s_noise << (MB_NOISY - i))) < 0) *kq -= *kq >> 1;
+#endif
 #endif
     if (getenv("MB_GAINS")) fprintf(stderr, "gmean %u p %d kq %d\n", gsum >> 12, p, *kq);
     const mb_ci16 nk = { (int16_t)-*kq, 0 }, both = { (int16_t)*kq, (int16_t)*kq }, c4 = { 632, 0 }, zero = { 0, 0 };
@@ -269,6 +301,9 @@ int mb_symbol(mb_state *st, int r, mb_ci16 *x) {
         st->up = up;
         st->row_first = r;
         st->power = power;
+#if defined ML_40MHZ && !defined MB_TUNE
+        s_left = 0; s_steady = 0;
+#endif
         memcpy(st->last_raw, x, sizeof st->last_raw);
     }
     for (int i = 0; i < ML_TONES; i++) { /* VB.vshiftw: wraps */

@@ -231,6 +231,121 @@ def program(MSched, slots):
     return a, words, info
 
 
+def emit_believed(a) -> None:
+    """40 MHz: how much a noisy pair is believed (ml_bank.c mb_believed()). a3 the gains' sum (stays), a6 kq; the noise at SC + 8, the quietest pair's levels
+    since the group began at LEAST, those of the group before behind it"""
+    a.mov32_r(WAY, 1)
+    a.mov32_d(16, 8)
+    a.nop(3)
+    a.ldw(1, 7)
+    a.nop(5)
+    a.sub(8, 7, 7)
+    a.nop(5)
+    wk.if_zero(a, 7, "believed_done")   # emit_steady()'s way: none of this
+    a.mov32_r(SC + 8, 1)
+    a.mov32_d(0, 5)
+    a.nop(3)
+    a.ldw(1, 4)
+    a.nop(5)
+    a.shift(4, NOISY, 4, logical=True)
+    a.nop(5)
+    # a5 = n, how many of six levels, each half of the one before, the noise is over
+    wk.repeat(a, 6, "levels_end")
+    a.sub(3, 4, 7)
+    a.shift(4, -1, 4, logical=True)
+    a.nop(5)
+    a.shift(7, -31, 7, logical=True)
+    a.nop(5)
+    a.add(5, 7, 5)
+    a.nop(4)
+    a.label("levels_end")
+    a.nop(1)
+    a.nop(2)
+    a.mov32_r(LEAST, 1)
+    a.nop(3)
+    a.ldw(1, 8)
+    a.nop(5)
+    a.sub(5, 8, 7)
+    a.nop(5)
+    a.shift(7, -31, 9)
+    a.nop(5)
+    a.band(7, 9)
+    a.nop(5)
+    a.add(8, 9, 8)
+    a.nop(5)
+    a.stw(8, 1, post_inc=True)
+    a.nop(3)
+    a.ldw(1, 8)
+    a.nop(5)
+    a.sub(5, 8, 7)                      # a7 = n - floor: so many halvings if the floor is 0
+    a.nop(5)
+    wk.if_zero(a, 8, "believed_go")
+    a.sub_imm(7, 1, 9)                  # else 1 up to one level above it, and from two levels on one more than those
+    a.mov32_d(0, 8)
+    a.nop(5)
+    a.shift(9, -31, 10)
+    a.nop(5)
+    a.band(9, 10)
+    a.nop(5)
+    a.sub(9, 10, 9)
+    a.nop(5)
+    a.sub(8, 9, 8)
+    a.nop(5)
+    a.shift(8, -31, 8, logical=True)
+    a.nop(5)
+    a.add(8, 9, 7)
+    a.nop(5)
+    a.add_imm(7, 1, 7)
+    a.nop(5)
+    a.label("believed_go")
+    a.nop(1)
+    wk.if_zero(a, 7, "believed_done")
+    a.sub_imm(7, 1, 7)
+    a.nop(7)
+    a.mov_lci0(7)
+    a.nop(3)
+    a.loops = getattr(a, "loops", []) + [("halves_end", a.pc)]
+    a.bkrep("halves_end")
+    a.shift(6, -1, 8)
+    a.nop(5)
+    a.sub(6, 8, 6)
+    a.nop(9)
+    a.label("halves_end")
+    a.nop(1)
+    a.nop(2)
+    a.label("believed_done")
+    a.nop(1)
+
+
+def emit_steady(a) -> None:
+    """40 MHz, if the job says so (WAY): a burst's pairs all have the scale of the one with the least gain so far (ml_bank.c mb_steady()). a3 the gains' sum: in the pair's,
+    out the least of the burst; that is kept at STEADY, 0 before the burst's first pair"""
+    a.mov32_r(WAY, 1)
+    a.nop(3)
+    a.ldw(1, 7)
+    a.nop(5)
+    wk.if_zero(a, 7, "steady_not")
+    a.mov32_r(STEADY, 1)
+    a.nop(3)
+    a.ldw(1, 5)
+    a.nop(5)
+    wk.if_zero(a, 5, "steady_first")
+    a.sub(5, 3, 7)                      # least - sum: if that is below 0, on top of the sum
+    a.nop(5)
+    a.shift(7, -31, 8)
+    a.nop(5)
+    a.band(7, 8)
+    a.nop(5)
+    a.add(3, 8, 3)
+    a.nop(5)
+    a.label("steady_first")
+    a.nop(1)
+    a.stw(3, 1)
+    a.nop(3)
+    a.label("steady_not")
+    a.nop(1)
+
+
 def emit_pair_body(a, MSched, slots, info: dict) -> None:
     """The pair job from the rows at Y0, Y1 and the masks at M0, M1 (channel tables at TAB) to the six rows at OUT (dsp/moonlight/ml_dsp_build.py
     puts this in the Moonlight image)"""
@@ -268,6 +383,8 @@ def emit_pair_body(a, MSched, slots, info: dict) -> None:
     sum_words(a, G, 2 * VECS, "sum_end")
     # ---- the scale: a4 = max(sum >> 4, FLOOR); a6 = NUM / a4 (bb's sub_divide, here inline)
     a.label("scale")
+    if WIDE:
+        emit_steady(a)
     a.shift(3, -4, 4, logical=True)
     a.mov32_d(FLOOR, 7)
     a.nop(5)
@@ -306,14 +423,17 @@ def emit_pair_body(a, MSched, slots, info: dict) -> None:
     a.label("divide_end")
     a.nop(1)
     a.nop(2)
+    if WIDE:
+        emit_believed(a)
     # a noisy pair is believed less: kq halved for each of four levels its noise is over (mb_pair()). a3 the gains' sum, a4 the noise << 7..4
-    a.mov32_r(SC + 8, 1)
-    a.nop(3)
-    a.ldw(1, 4)
-    a.nop(5)
-    a.shift(4, NOISY, 4, logical=True)
-    a.nop(5)
-    for _ in range(4):
+    if not WIDE:
+        a.mov32_r(SC + 8, 1)
+        a.nop(3)
+        a.ldw(1, 4)
+        a.nop(5)
+        a.shift(4, NOISY, 4, logical=True)
+        a.nop(5)
+    for _ in range(0 if WIDE else 4):
         a.sub(3, 4, 7)
         a.shift(6, -1, 8)
         a.nop(5)
@@ -517,6 +637,16 @@ def sum_words(a, at: int, vecs: int, label: str) -> None:
     a.mov32_r(SUMV, 2)
     a.mov32_d(0, 3)
     a.nop(5)
+    if WIDE:                            # (as a loop, for room in the image; its body has to be 16 packets or more)
+        wk.repeat(a, 16, label + "_16")
+        a.ldw(2, 4, post_inc=True)
+        a.nop(5)
+        a.add(3, 4, 3)
+        a.nop(9)
+        a.label(label + "_16")
+        a.nop(1)
+        a.nop(2)
+        return
     for _ in range(16):
         a.ldw(2, 4, post_inc=True)
         a.nop(5)

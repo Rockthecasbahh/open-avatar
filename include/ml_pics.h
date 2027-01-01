@@ -1,7 +1,7 @@
 /* ml_pics: the VTX's video blocks (8-bit numbers, some sent again, some lost) to whole H.265 pictures.
  *
  * Blocks are put in order and doubles dropped. At a hole the strips (slices) it cuts are left out. The VTX sends one slice a row of coding tree
- * blocks; a row that is lost gets a slice made here that repeats the picture before (every block skipped, no motion). Pictures are numbered anew,
+ * blocks; a row that is lost gets a slice made here that goes on from the picture before, moved as that one was (every block merged, nothing left over). Pictures are numbered anew,
  * each on the one before, so lost pictures leave no hole. A key picture with lost rows goes out as an ordinary picture of intra slices, with such
  * rows in the holes: no need to stand still until the next whole one. The first picture must be a whole key picture.
  * The idea of filling lost rows is AVATAR-SBC-VRX's (docs/RESEARCH.md there); this is written from the H.265 standard.
@@ -26,14 +26,16 @@ typedef struct {
     /* the order */
     int64_t next, top;              /* -1: nothing yet */
     int depth;                      /* MLP_DEPTH, MLP_DEPTH40 */
-    int film;                       /* bench: whole pictures of another encoder (tools/make_film.py); rows cannot be made for them */
+    int moves;                      /* this picture's rows may move as the picture before did (the temporal candidate): as in its own slices */
+    int still;                      /* lost rows repeat the picture before without its motion, as until 0.9.3 (to compare) */
+    int film;                       /* bench: whole pictures of another encoder; rows cannot be made for them */
     uint8_t gone[256];              /* the numbers given up */
     struct { uint8_t have, runs; uint16_t n, run[MLP_RUNS][2]; uint8_t d[MLP_BLOCK]; } wait[256];     /* runs: 0 whole, else only these pieces are right */
     /* the units */
     mlp_buf in; int synced;
     /* the sequence */
     mlp_buf vps, sps, pps;
-    int ok, w, h, ctb, cols, rows, addr_bits, poc_bits, sets, set_bits, sao, tmvp, dep, extra, across, min_cb;
+    int ok, w, h, ctb, cols, rows, addr_bits, poc_bits, sets, set_bits, sao, amp, tmvp, dep, extra, across, min_cb;
     /* the picture being put together */
     int open, key, src_poc, last_row, poc, started, set;
     mlp_buf row[MLP_ROWS]; uint8_t got[MLP_ROWS];

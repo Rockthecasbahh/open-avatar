@@ -72,7 +72,7 @@ static int sps_read(ml_pics *m) {
     u(&r, 1); ue(&r); ue(&r); ue(&r);
     m->min_cb = (int)ue(&r) + 3; m->ctb = m->min_cb + (int)ue(&r); ue(&r); ue(&r); ue(&r); ue(&r);
     if (u(&r, 1)) return 0;                                  /* scaling lists */
-    u(&r, 1); m->sao = (int)u(&r, 1); if (u(&r, 1)) return 0; /* pcm */
+    m->amp = (int)u(&r, 1); m->sao = (int)u(&r, 1); if (u(&r, 1)) return 0; /* pcm */
     m->sets = (int)ue(&r); if (m->sets < 1 || m->sets > 64) return 0;
     for (int i = 0; i < m->sets; i++) {
         if (i && u(&r, 1)) return 0;
@@ -106,7 +106,7 @@ static int pps_read(ml_pics *m) {
 static void params(ml_pics *m) { m->ok = m->vps.n > 2 && m->sps.n > 2 && m->pps.n > 2 && sps_read(m) && pps_read(m); }
 
 /* ---- a slice's header */
-typedef struct { int first, addr, type, poc, set; size_t poc_at, body; uint8_t sao[2]; int32_t qp; int across; } head;
+typedef struct { int first, addr, type, poc, set, tmvp; size_t poc_at, body; uint8_t sao[2]; int32_t qp; int across; } head;
 
 /* key slices in full (body: where the data begins, in bytes); others to their reference set */
 static int head_read(const ml_pics *m, const uint8_t *s, size_t n, int key, head *h) {
@@ -129,6 +129,7 @@ static int head_read(const ml_pics *m, const uint8_t *s, size_t n, int key, head
         h->poc_at = r.i; h->poc = (int)u(&r, m->poc_bits);
         if (!u(&r, 1)) return m->film ? 0 : -1;
         h->set = (int)u(&r, m->set_bits);
+        if (m->tmvp) h->tmvp = (int)u(&r, 1);
     }
     return r.bad ? -1 : 0;
 }
@@ -202,8 +203,18 @@ static void end_bin(cabac *c, int b) {
     else renorm(c);
 }
 
-/* A row that repeats the picture before: a P slice, every block skipped, one merge candidate (no motion: there is none around) */
-typedef struct { const ml_pics *m; cabac c; ctx split[3], skip[3], part, mpm, chroma, cbf_c, cbf_y[2]; int y0, grey; uint8_t depth[8][1024]; } filler;
+/* A row that goes on from the picture before: a P slice without anything left over, every block moved as the same place moved from the picture before that one to it (the
+ * standard's temporal merge candidate; the VTX has it switched on in the sequence and in every slice). So in a turn of the camera such a row lies where its neighbours do: with no
+ * motion, as until 0.9.3, it stood beside them, seen as a tear until the next key picture. Where the place had no motion (behind a key picture) it repeats it.
+ * Two candidates: the first is the block to the left if there is one in the slice, the next the temporal one. A block of 64 x 64 in two halves side by side, so that the motion is
+ * taken every 32 samples: for the right half the left one does not count, its first is the temporal one. Without the sequence's switch: one candidate, no motion */
+typedef struct { const ml_pics *m; cabac c; ctx split[3], skip[3], part, mpm, chroma, cbf_c, cbf_y[2], inter, parts[2], merge, which, rest; int y0, grey, moves; uint8_t depth[8][1024], halves[8][1024]; } filler;
+static void halves(filler *f, int x) {                      /* not skipped, inter, N x 2N, both halves merged, nothing left over */
+    bin(&f->c, &f->inter, 0);
+    bin(&f->c, &f->parts[0], 0); bin(&f->c, &f->parts[1], 0);
+    for (int k = 0; k < 2; k++) { bin(&f->c, &f->merge, 1); bin(&f->c, &f->which, !k && x > 0); }
+    bin(&f->c, &f->rest, 0);
+}
 static void tree(filler *f, int x, int y, int lg, int d) {   /* depth[][]: of the blocks done in this slice, 8 x 8 a cell, 0 none, else depth + 1 */
     const ml_pics *m = f->m; const int s = 1 << lg, cx = x >> 3, cy = (y - f->y0) >> 3;
     if (x >= m->w || y >= m->h) return;
@@ -221,7 +232,13 @@ static void tree(filler *f, int x, int y, int lg, int d) {   /* depth[][]: of th
         bin(&f->c, &f->cbf_c, 0); bin(&f->c, &f->cbf_c, 0);
         if (lg > 5) for (int i = 0; i < 4; i++) bin(&f->c, &f->cbf_y[0], 0);   /* (transforms are 32 x 32 at most) */
         else bin(&f->c, &f->cbf_y[1], 0);
-    } else bin(&f->c, &f->skip[(l != 0) + (a != 0)], 1);
+    } else {
+        const int two = f->moves && lg == 6 && lg > m->min_cb && !m->amp, side = (l && !f->halves[cy][cx - 1]) + (a && !f->halves[cy - 1][cx]);
+        bin(&f->c, &f->skip[side], !two);
+        if (two) halves(f, x);
+        else if (f->moves) bin(&f->c, &f->which, l != 0);
+        for (int i = 0; i < s >> 3; i++) memset(&f->halves[cy + i][cx], two, (size_t)(s >> 3));
+    }
     for (int i = 0; i < s >> 3; i++) for (int k = 0; k < s >> 3; k++) f->depth[cy + i][cx + k] = (uint8_t)(d + 1);
 }
 static void fill_row(const ml_pics *m, int row, int poc, int grey, mlp_buf *to) {   /* grey: for a key picture, plain grey instead */
@@ -231,7 +248,7 @@ static void fill_row(const ml_pics *m, int row, int poc, int grey, mlp_buf *to) 
     if (grey) { o.n = 0; w(&o, row == 0, 1); w(&o, 0, 1); wue(&o, 0); }
     if (row) { if (m->dep) w(&o, 0, 1); w(&o, (uint32_t)(row * m->cols), m->addr_bits); }
     memset(&f, 0, sizeof f);
-    f.m = m; f.y0 = row << m->ctb; f.grey = grey;
+    f.m = m; f.y0 = row << m->ctb; f.grey = grey; f.moves = m->moves && !m->still;
     if (grey) {
         w(&o, 0, m->extra); wue(&o, 2);
         if (m->sao) w(&o, 0, 2);
@@ -248,14 +265,15 @@ static void fill_row(const ml_pics *m, int row, int poc, int grey, mlp_buf *to) 
     }
     w(&o, 0, m->extra); wue(&o, 1);                          /* P */
     w(&o, (uint32_t)poc, m->poc_bits); w(&o, 1, 1); w(&o, 0, m->set_bits);
-    if (m->tmvp) w(&o, 0, 1);
+    if (m->tmvp) w(&o, (uint32_t)f.moves, 1);
     if (m->sao) w(&o, 0, 2);
-    w(&o, 0, 1); wue(&o, 4); wse(&o, 0);                     /* one reference, one merge candidate, QP 26 */
+    w(&o, 0, 1); wue(&o, f.moves ? 3 : 4); wse(&o, 0);       /* one reference, two merge candidates or one, QP 26 */
     if (m->across) w(&o, 0, 1);
     w(&o, 1, 1); while (o.n & 7) w(&o, 0, 1);
     f.c = (cabac){ 0, 510, 0, 1, &o };
     f.split[0] = ctx_init(107); f.split[1] = ctx_init(139); f.split[2] = ctx_init(126);
     f.skip[0] = ctx_init(197); f.skip[1] = ctx_init(185); f.skip[2] = ctx_init(201);
+    f.inter = ctx_init(149); f.parts[0] = ctx_init(154); f.parts[1] = ctx_init(139); f.merge = ctx_init(110); f.which = ctx_init(122); f.rest = ctx_init(79);
     for (int x = 0; x < m->cols; x++) { tree(&f, x << m->ctb, f.y0, m->ctb, 0); end_bin(&f.c, x == m->cols - 1); }
     while (o.n & 7) w(&o, 0, 1);                              /* (the stop bit is the coder's last) */
     unit(to, 1, o.p, o.n / 8, NULL, 0);
@@ -276,6 +294,13 @@ static void finish(ml_pics *m) {
     if (!m->started && !(m->key && (whole || m->waiting >= MLP_WAIT))) { m->waiting++; goto over; }
     const int as_key = m->key && (whole || !m->started);
     m->poc = as_key ? 0 : (m->poc + 1) & ((1 << m->poc_bits) - 1);
+    /* The temporal candidate is switched on or off in every slice, and the standard wants it alike in all of a picture. The goggles' decoder takes that at its word: with a filled row switched on in a picture whose
+     * own rows are off, the rows below it came out torn (ffmpeg takes each slice for itself). So ours are as the picture's own; the VTX has it on in all (10,557 of 10,557 recorded) */
+    m->moves = m->tmvp;
+    for (int r = 0; r < m->rows && !m->key; r++) if (m->got[r] && m->row[r].n <= sizeof t) {
+        head h; const size_t n = bare(m->row[r].p + 2, m->row[r].n - 2, t);
+        if (head_read(m, t, n, 0, &h) == 0) { m->moves = m->tmvp && h.tmvp; break; }
+    }
     m->au.n = 0;
     if (as_key) { add(&m->au, &m->vps); add(&m->au, &m->sps); add(&m->au, &m->pps); }
     for (int r = 0; r < m->rows; r++) {
@@ -292,7 +317,7 @@ static void finish(ml_pics *m) {
             if (!h.first) { if (m->dep) w(&o, 0, 1); w(&o, (uint32_t)h.addr, m->addr_bits); }
             w(&o, 0, m->extra); wue(&o, 2);
             w(&o, (uint32_t)m->poc, m->poc_bits); w(&o, 1, 1); w(&o, 0, m->set_bits);
-            if (m->tmvp) w(&o, 0, 1);
+            if (m->tmvp) w(&o, (uint32_t)(m->moves && !m->still), 1);
             if (m->sao) { w(&o, h.sao[0], 1); w(&o, h.sao[1], 1); }
             wse(&o, h.qp);
             if (m->across) w(&o, (uint32_t)h.across, 1);

@@ -83,6 +83,10 @@ def layout():
     for k, v in m.items():
         setattr(mp, k, v)
     mp.WIDE = WIDE
+    mp.LEAST = CUR + 0x88                   # 40 MHz: how noisy the quietest pair of this group of 12 was, of the one before; pairs left in it (ml_bank.c mb_believed())
+    mp.STEADY = CUR + 0x94                  # the least gain of this burst's pairs so far (mb_steady())
+    mp.WAY = CUR + 0x98                     # the job's flag 16: that scale for all, or each pair its own
+    assert CUR + 0x9c <= COV4
     assert not WIDE or DESC + 48 * 0x80 <= pl_end
     OUT_ROW = mp.ROW_OUT
     assert mp.H + VECS * 256 <= mp.Y1 and mp.G + 2 * ROW <= bb.ODDS and mp.OUT + 6 * OUT_ROW <= mp.Y1
@@ -335,6 +339,9 @@ def emit_row(a) -> None:
         a.nop(5)
     store(a, 3, POWC)
     store(a, 6, UPC)
+    if WIDE:
+        const(a, 0, mp.LEAST + 8)       # a new burst, a new group
+        const(a, 0, mp.STEADY)
     a.vlbf(1, "vps0")
     a.nop(3)
     a.label("row_scale")
@@ -384,6 +391,35 @@ def emit_row(a) -> None:
         copy_cell(a, 6 + sg, tb + 0x200, 6)
         copy_cell(a, 10 + sg, tb + 0x400, 16)
     a.label("pair_tables")
+    if WIDE:
+        load(a, bb.KEEP, 2)
+        a.mov32_d(16, 3)
+        a.nop(5)
+        a.band(2, 3)
+        a.nop(5)
+        store(a, 3, mp.WAY)
+        a.mov32_d(16, 2)
+        a.nop(5)
+        a.sub(2, 3, 2)
+        a.nop(5)
+        if_zero(a, 2, "group_not")      # one scale a burst: the groups stay as they are, for the next burst without it
+        load(a, mp.LEAST + 8, 2)
+        a.nop(1)
+        if_zero(a, 2, "group_new")
+        jump(a, "group_go")
+        a.label("group_new")
+        load(a, mp.LEAST, 3)
+        a.nop(1)
+        store(a, 3, mp.LEAST + 4)
+        const(a, 6, mp.LEAST)
+        a.mov32_d(12, 2)
+        a.nop(5)
+        a.label("group_go")
+        a.sub_imm(2, 1, 2)
+        a.nop(5)
+        store(a, 2, mp.LEAST + 8)
+        a.label("group_not")
+        a.nop(1)
     info = {}
     mp.emit_pair_body(a, MSched, (0, 1, 2, 3), info)
     a.label("pair_spread")
@@ -503,7 +539,7 @@ def build(lib, first: bytes):
     a.vlbf(3, "vmsn0")
     a.nop(3)
     bb.fetch_constants(a, dsp_container.pack_container(data), bb.STAGE_BASE)
-    for cell in (bb.MB_OP, bb.MB_JOBS, bb.SIGNS, bb.HAVE, UPC, bb.QUAD):
+    for cell in (bb.MB_OP, bb.MB_JOBS, bb.SIGNS, bb.HAVE, UPC, bb.QUAD) + ((mp.LEAST, mp.LEAST + 4, mp.LEAST + 8, mp.STEADY) if WIDE else ()):
         const(a, 0, cell)
     const(a, bb.MAGIC, bb.MB_MAGIC)
 
@@ -599,6 +635,7 @@ def build(lib, first: bytes):
     image = dsp_container.pack_container(data + parts)
     room = bb.K["dsp_burst_cells_base"] - bb.K["dsp_burst_base"]
     print(f"image: code {len(code)} bytes, constants {sum(len(x) for _, _, x in data)} bytes, all {len(image)} of {room}")
+    print(f"room left {room - len(image)}")
     assert len(image) <= room
     return boot, image, a, words, boot_words
 
@@ -922,6 +959,8 @@ def check_wide(dsp: Dsp, lib, path: str) -> int:
     lib.mb_packed.restype = ctypes.POINTER(ctypes.c_uint32)
     to0 = bb.K["dsp_burst_out_base"]
     last_burst, n, even_done, pairs, wrong, guard = -1, 0, False, 0, 0, 0
+    turns = int(os.environ.get("MLD_STEADY", "0"))       # 0: each pair its own scale; 1: one a burst; 2: by turns
+    way = ctypes.c_int.in_dll(lib, "mb_way")
     row_pk, pair_pk = [], []
     for rec in records(path):
         r = rec["r"]
@@ -929,12 +968,13 @@ def check_wide(dsp: Dsp, lib, path: str) -> int:
         if new:
             lib.mb_begin(st)
             last_burst, even_done = rec["burst"], False
+            way.value = int(turns == 1 or turns == 2 and rec["burst"] % 2 == 1)
         pair = r % 2 == 1 and even_done and 3 <= r < ROWS
         got = {}
         to = to0 + 16 * (n % 5)
         sim.load_bytes(to0, b"\xee" * (4 * ROW))
         sim.write_u32(bb.MB_A0 + 16, to)
-        pk = row_job(dsp, rec, 2 | int(new) | 12 * pair, n, got)
+        pk = row_job(dsp, rec, 2 | int(new) | 12 * pair | 16 * way.value, n, got)
         (pair_pk if pair else row_pk).append(pk)
         n += 1
         even_done = r % 2 == 0

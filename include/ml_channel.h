@@ -58,7 +58,7 @@ static inline int mlc_best(const mlc_seen s[MLC_CHANNELS], int at, int fcc, int 
 enum { MLC_RING = 700, MLC_START = 280, MLC_NEW = 8 };        /* cycles: 5 s remembered; none left in the first 2 s of a link; the first ones on a new channel do not count */
 /* so many cycles with this loss of a thousand: leave for a channel that costs so much less. The first: nothing at all came. The second is where the rate's rule steps down as well
  * (ml_rate.h): the channel is asked first. The last only on the ground */
-enum { MLC_DEAD = 20, MLC_DEAD_QUIET = 70 };
+enum { MLC_DEAD = 20, MLC_DEAD_QUIET = 70, MLC_DEAD_WEAK = 200 };    /* (weak: the signal alone is too low, another channel is the last thing left to try, 1.4 s; 41 of 65 changes in flight were for a weak signal and helped nothing) */
 static const struct { int cycles, loss; double better; } mlc_tiers[3] = { { 40, 200, 5 }, { 280, 100, 5 }, { 700, 30, 4 } };
 /* Left again within MLC_SOON_US after coming: it was no better there. After the second such one the next waits 4 s, then 8, 16, 32, 64: losses that go along are not the channel's. Only
  * a channel that has not failed just now is worth a try at once while 40 of 100 are lost here, once through all of them (MLC_ROUND) */
@@ -105,7 +105,7 @@ static inline int mlc_cycle(mlc_watch *w, mlc_seen s[MLC_CHANNELS], int at, int 
     const int rests = w->moved && now - w->moved < w->rest;
     if (w->on < MLC_START || (rests && (w->refused || w->round >= MLC_ROUND || w->n < 40u || w->n % 10u || mlc_lost(w, 40u) < 400))) return -1;
     int why = -1; double loss = 0;
-    if (w->n >= MLC_DEAD && !c->right) { const uint32_t need = c->noisy ? MLC_DEAD : MLC_DEAD_QUIET; if (w->n >= need && (loss = mlc_lost(w, need)) >= 1000.0) why = 0; }
+    if (w->n >= MLC_DEAD && !c->right) { const uint32_t need = c->noisy ? MLC_DEAD : c->fade ? MLC_DEAD_WEAK : MLC_DEAD_QUIET; if (w->n >= need && (loss = mlc_lost(w, need)) >= 1000.0) why = 0; }
     for (int i = 0; why < 0 && i < 3; i++) {
         if (w->n < (uint32_t)mlc_tiers[i].cycles || (i < 2 && c->fade) || (i == 2 && c->armed) || (i && w->n % 10u)) continue;
         if (!i && mlc_lost(w, 10u) < mlc_tiers[0].loss / 2) continue;                     /* (it is over already) */

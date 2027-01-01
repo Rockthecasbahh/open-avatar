@@ -75,9 +75,11 @@ static int mlw_step(ml_width *w, const ml_width_in *i, const char **why) {
             w->hold = w->weak = 1; w->sudden = 0; w->step = MLW_AT20;
             return MLW_GO20;
         }
+        if ((!w->want || !i->here) && i->busy) return MLW_NOTHING;               /* (it would not hear of it now) */
         if (!w->want || !i->here) *why = "chosen";
         else if (i->on && !i->right && i->now - i->on > MLW_READ) { w->hold = 1; *why = "nothing can be read at 40 MHz"; }
-        else if (i->on && i->right && i->rate == 2 && i->now - i->right > (i->gone < 10 ? MLW_DRY : 3u * MLW_DRY)) {   /* (heard, but not to be read; gone altogether: `lost` comes first) */
+        else if (i->on && i->right && i->rate == 2 && i->now - i->right > (i->gone < 10 && !i->busy ? MLW_DRY : 3u * MLW_DRY)) {       /* (a deaf VTX would not hear of it) */
+              /* (heard, but not to be read; gone altogether: `lost` comes first) */
             w->hold = w->weak = 1; w->sudden = mlw_sudden(w, i); w->lost_at = 0; *why = "too weak for 40 MHz"; }
         else return MLW_NOTHING;
         w->step = MLW_COUNT20;

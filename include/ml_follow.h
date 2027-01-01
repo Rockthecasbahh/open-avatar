@@ -51,6 +51,22 @@ static inline int mlf_cycle(ml_follow *f, int ok, int still, double place, doubl
     f->look = 0; f->moves++; f->moved += by; f->by = by; f->last = place - by;
     return by;
 }
+/* While a deaf VTX is being looked for (ml_ear.h) its rows are followed as well: they go away by its own clock (150 samples a second and more, live 2026-12-30), and to each call that it hears. Not followed, they left
+ * the reach of our windows after 2 s, and our calls lay beside its own. there: its rows stand out, read or not; home: their place when it hears us. -> as mlf_cycle() */
+typedef struct { double home, last; int look, wait, moved; } mlf_search;
+static inline void mlf_seek(mlf_search *s, double home) { s->home = home; s->last = home; s->look = s->moved = 0; s->wait = 12; }
+static inline int mlf_seeking(mlf_search *s, int there, double place, double err) {
+    if (s->wait > 0) { s->wait--; s->last = place; s->look = 0; return 0; }
+    if (!there) { s->look = 0; return 0; }
+    const double off = place - (err > 22 || err < -22 ? 0 : err) - s->home;
+    s->look = place - s->last < MLF_STEP && s->last - place < MLF_STEP ? s->look + 1 : 0;
+    s->last = place;
+    if (s->look < 3 || (off < 2 * MLF_ROOM && off > -2 * MLF_ROOM)) return 0;
+    const int by = (int)(off < 0 ? off - .5 : off + .5);
+    if (s->moved + by > 1500 || s->moved + by < -1500) return 0;
+    s->moved += by; s->wait = 9; s->look = 0;                                    /* (the radio core corrects the place every eight cycles) */
+    return by;
+}
 /* It may not hear us yet: nothing is asked of it that has to be heard at one moment (another channel) */
 static inline int mlf_deaf(const ml_follow *f, uint64_t now) { return f->back && f->ok_us - f->from > 0 && now - f->from < MLF_HOLDS_US + 150000u; }
 /* It was there again after the gap and is gone 1.95 s after the last call before it: then it has dropped the link, and can be called anew at once. right: the last bank read right; gone: cycles without.

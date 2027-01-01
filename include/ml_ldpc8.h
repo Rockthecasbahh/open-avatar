@@ -121,4 +121,19 @@ static __attribute__((unused)) int ml8_decode_packed(ml8_work *w, const int8_t *
     }
     return wrong ? -1 : n;
 }
+/* How many of the 2,304 bits of a word that was just read (`w`, ml8_decode_packed() >= 0) had come wrong: how much there was to spare. (Counting them within the decoder, in every word, was the
+ * first form; it cost 3 %. The bitrate's rule needs it slowly, so one word in eight is looked at (1 %), and the decoder stays as it is.) A value of 0 said nothing: it is not counted as wrong but in *blank.
+ * A part of the band that is noisy or gone costs little, half of it passed for bits put right, and on the air that kept the bitrate down */
+static __attribute__((unused)) int ml8_put_right(const ml8_work *w, const int8_t *llr, int *blank) {
+    uint8x16_t n = vdupq_n_u8(0), none = n;
+    for (int c = 0; c < ML8_COLS; c++) {
+        const int8_t *p = w->p[c][w->at[c]] + (w->turned[c] ? ML8_Z - w->turned[c] : 0);
+        for (int v = 0; v < ML8_Z; v += 16) {      /* (144 additions at most: no lane runs over) */
+            const int8x16_t x = vld1q_s8(llr + c * ML8_Z + v); const uint8x16_t zero = vceqq_s8(x, vdupq_n_s8(0));
+            n = vaddq_u8(n, vshrq_n_u8(vbicq_u8(vreinterpretq_u8_s8(veorq_s8(vld1q_s8(p + v), x)), zero), 7)); none = vaddq_u8(none, vshrq_n_u8(zero, 7));
+        }
+    }
+    *blank += (int)vaddlvq_u8(none);
+    return (int)vaddlvq_u8(n);
+}
 #endif

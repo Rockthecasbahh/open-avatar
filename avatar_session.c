@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include "avatar_menu.h"
+#include "ml_four.h"
 #include "radio_fpvos.h"
 #include "tg_contract.h"
 #include "tg_popup.h"
@@ -45,6 +46,7 @@
 #define ASSETS TG_PATH_CURRENT "/mods/avatar/assets"
 #define TABLES ASSETS "/ml_tables.bin"
 #define LOG_MAX (2 * 1024 * 1024)
+#define LOGS_KEPT 4                 /* so 10 MB at most */
 #define STOP_MS 45000
 #define RUN_S 3600                          /* the receiver's longest run; then it is started again */
 #define FAILS 3                             /* ends within a minute of a start, in a row, until the session gives up */
@@ -90,14 +92,19 @@ static int lock_held(const char *path) {
 
 static int64_t g_t0;
 
-/* Goes on in run/avatar/avatar.log; a full one is kept as avatar.log.1 (it used to be emptied in the middle of a session) */
+/* Goes on in run/avatar/avatar.log; the full ones before it are kept as avatar.log.1 (the latest) to .4: one was 7 minutes of a flight, and the next flight pushed it out */
 static void log_open(void) {
-    char p[320], old[324];
+    char p[320], old[336], older[336];
     struct stat st;
     path_in(p, sizeof p, g_run, "avatar.log");
-    snprintf(old, sizeof old, "%s.1", p);
-    if (g_log) { fclose(g_log); (void)rename(p, old); }
-    else if (stat(p, &st) == 0 && st.st_size > LOG_MAX / 2) (void)rename(p, old);
+    if (g_log || (stat(p, &st) == 0 && st.st_size > LOG_MAX / 2)) {
+        if (g_log) fclose(g_log);
+        for (int i = LOGS_KEPT; i > 0; i--) {
+            snprintf(older, sizeof older, "%s.%d", p, i);
+            if (i > 1) snprintf(old, sizeof old, "%s.%d", p, i - 1); else snprintf(old, sizeof old, "%s", p);
+            (void)rename(old, older);
+        }
+    }
     g_log = fopen(p, "ae");
 }
 
@@ -142,16 +149,18 @@ static void hunt_said(int mhz, const char *what);
 static void channel_said(int mhz, const char *what);
 static int g_other_size;            /* the receiver could not open the decoder for a new picture size: it starts again with it */
 
-/* The capture of four antennas now and then hangs from its first or second start on, and only the radio's program loaded anew frees it: then the picture comes with two.
- * So once a session, and only within 10 s of its first picture and not armed, the receiver starts again */
-static int g_two;                   /* 1: do it, 2: done */
+/* Fewer antennas than were asked for (ml_four.h): the receiver starts again, which loads the radio's program anew, but never while armed */
+static ml_four g_four;
+static int g_two;                   /* it is to start again for that */
 static void ants_said(int now, int want) {
-    static int64_t first;
-    const int64_t t = mono_ms();
-    if (!first) first = t;
-    if (now >= want || g_two || t - first > 10000 || L.armed > 0) return;
+    const int few = mln_few(&g_four);
+    mln_said(&g_four, now, want, mono_ms());
+    if (mln_few(&g_four) && !few) { logf_("Only %d of %d antennas receive", now, want); event("Only two antennas receive"); }
+}
+static void ants_look(int64_t t) {
+    if (!mln_due(&g_four, t, L.tel, L.armed)) return;
     g_two = 1;
-    logf_("Two antennas only, %d were asked for: the receiver starts again, once", want); event("Two antennas only: the receiver starts again");
+    logf_("Two antennas only, %d were asked for: the receiver starts again", g_four.want); event("Two antennas only: the receiver starts again");
 }
 static void digest(const char *line) {
     const char *p;
@@ -685,7 +694,7 @@ static pid_t start(int *rfd, int seconds) {
     if (steps && steps[0] >= '0' && steps[0] <= '2' && !steps[1]) { snprintf(quick, sizeof quick, "--view-quick=%s", steps); ARG(quick); }
     if (C.fcc) ARG("--fcc");                    /* the receiver itself allows no other channel and power without it */
     if (C.autoch) ARG("--auto-channel");
-    ARG("--view-weigh=3"); ARG("--view-pace"); ARG(mhz); ARG(set); ARG("--ctl");
+    ARG("--view-weigh=3"); ARG("--view-part=1"); ARG("--view-pace"); ARG(mhz); ARG(set); ARG("--ctl");
     if (!C.antennas) ARG("--view-four");
     if (g_lease >= 0) ARG("--no-lease");
     snprintf(own, sizeof own, "--own=800602%s", own_read()); ARG(own);
@@ -1214,7 +1223,8 @@ int main(int argc, char **argv) {
             next_draw = next_logs = 0;
         }
         if (g_other_size && !stop_at) g_restart = 1;
-        if (g_two == 1 && !stop_at) { g_two = 2; g_restart = 1; }
+        if (child && !stop_at && !asked) ants_look(now);
+        if (g_two && !stop_at) { g_two = 0; g_restart = 1; }
         if (g_restart && !stop_at && child && !asked) {
             logf_("the receiver ends, to start again%s", g_scan == 2 ? " and call the VTX on each channel" : g_scan ? " with a scan" : g_other_size ? " for another picture size" : "");
             event(g_scan ? "Scanning the channels" : "Starting the receiver again");

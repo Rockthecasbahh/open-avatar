@@ -31,12 +31,21 @@ The radio's programs live in its memory only. Leaving open-avatar loads DJI's ow
 
 ## Keeping the link
 
-- **Rate** (`include/ml_rate.h`): asks for 64-QAM, 16-QAM or QPSK by what gets through, and gives a slower rate up again when it does not help.
+- **Rate** (`include/ml_rate.h`, `include/ml_margin.h`): asks for 64-QAM, 16-QAM or QPSK by what gets through and by how many bits had to be put right, so that it goes down before blocks are lost. It gives a slower rate up again when it does not help.
 - **Width** (`include/ml_width.h`): links at 20 MHz, asks for 40 MHz, and goes back only if 40 MHz cannot be received.
 - **Channel** (`include/ml_channel.h`): judges the link in every cycle and leaves a bad channel within a third of a second. The change falls between two calls, so that no call is missed. If the VTX does not follow, the goggles go back.
+- **Being heard** (`include/ml_ear.h`, `include/ml_hear.h`): after an obstacle the VTX may listen a few kHz beside the goggles' carrier. The goggles notice that it repeats itself and try the carriers where it most likely hears them.
 - **Which VTX** (`include/ml_ctl.h`): reads the number of the VTX that answers before calling it by name.
 
 These rules are plain C headers without any radio code, and are tested on a PC.
+
+## Across the noise
+
+A Wi-Fi packet covers a part of the band for some rows. Three things keep it from costing the whole block:
+
+- **The antennas are weighed together** (`include/ml_joint.h`): what all four hear of a disturbance is cancelled, as far as its direction differs from the VTX's.
+- **Each part of the band is weighed by itself** (`include/ml_part.h`): soft values from a disturbed part count for less, those beside it keep their full worth.
+- **A strip of the picture that is lost all the same** is filled from the picture before and moved along with it (`include/ml_pics.h`), so that the rest of the picture stays whole.
 
 ## The radio's heat
 

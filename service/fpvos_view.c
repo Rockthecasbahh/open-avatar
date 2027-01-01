@@ -55,7 +55,7 @@ typedef struct {
     uint32_t frame_us;
     uint64_t next_pts;
     uint32_t submitted;
-    int follow; unsigned fps;
+    int follow; unsigned fps; int seconds;
 } replay_ctx;
 
 /* --pictures: an Annex B file picture by picture, over and over for 8 s, each `jitter` ms late at most, as over a radio */
@@ -72,21 +72,34 @@ static void replay_pictures(replay_ctx *rc, const uint8_t *d, size_t n, double j
     }
     at[pics] = n;
     const double step = 1e6 / rc->fps, t0 = (double)mono_us() + 50000.0;
-    const int all = (int)(8 * rc->fps);
+    const int all = (int)(rc->seconds * rc->fps);
+    static struct { uint64_t pts; double taken; } was[256];     /* when the picture was `taken`, by our clock */
+    double way = 0, way2 = 0, way_most = 0, wait = 0, shown_at = 0, pause = 0; int ways = 0, long_ = 0;
     double last = 0;
     uint64_t tp; uint32_t td, tn; double sum = 0, most = 0; int got = 0;           /* how long the decoder had each picture */
     for (int k = 0; k < all && !g_stop && pics; k++) {
-        while (fpvos_video_timing(rc->vout, &tp, &td, &tn)) { sum += td / 1e3; got++; if (td / 1e3 > most) most = td / 1e3; }
+        while (fpvos_video_timing(rc->vout, &tp, &td, &tn)) {
+            sum += td / 1e3; got++; if (td / 1e3 > most) most = td / 1e3;
+            for (int j = 0; j < 256; j++) if (was[j].pts == tp && k > all / 2) {     /* (the panel is locked by then) */
+                const double at = (double)tp + td + tn, w = (at - was[j].taken) / 1e3;
+                way += w; way2 += w * w; wait += tn / 1e3; ways++; if (w > way_most) way_most = w;
+                if (shown_at > 0 && at - shown_at > pause) pause = at - shown_at;
+                if (shown_at > 0 && at - shown_at > 1.5 * step) long_++;
+                shown_at = at;
+            }
+        }
         double due = t0 + k * step + jitter * 1000.0 * (rand() / (RAND_MAX + 1.0));
         if (due < last) due = last;
         last = due;
         while ((double)mono_us() < due) usleep((useconds_t)(due - (double)mono_us() > 200 ? 200 : 20));
         const uint64_t pts = mono_us(); const int i = k % pics;
+        was[k & 255].pts = pts; was[k & 255].taken = t0 + k * step;
         if (rc->follow) fpvos_video_captured(rc->vout, pts, 1000000u + (uint64_t)(k * step));
         if (fpvos_video_submit_au(rc->vout, d + at[i], at[i + 1] - at[i], pts) == 0) rc->submitted++;
         if (k == all / 4) { uint32_t s[5]; fpvos_video_stays(rc->vout, s); fpvos_video_handover(rc->vout, s); }
     }
     fprintf(stderr, "fpvos_view: in the decoder %.1f ms a picture (%d looked at), up to %.1f; %d given in %.2f s\n", got ? sum / got : 0.0, got, most, all, ((double)mono_us() - t0) / 1e6);
+    if (ways) fprintf(stderr, "fpvos_view: second half: taken to panel %.1f ms (spread %.1f, most %.1f), of it ready to panel %.1f; %d pictures, %d pauses over one and a half pictures, longest %.1f ms\n", way / ways, sqrt(way2 / ways - way / ways * way / ways), way_most, wait / ways, ways, long_, pause / 1e3);
     uint32_t s[5], ho[3];
     fpvos_video_stays(rc->vout, s);
     fpvos_video_handover(rc->vout, ho);
@@ -100,7 +113,7 @@ static int cmd_replay(int argc, char **argv) {
         return 2;
     }
     const char *path = argv[2];
-    int w = 1280, h = 720, fps = 60, raw_hevc = 0, follow = 0, pictures = 0, again = 0, w2 = 0, h2 = 0; double jitter = 0; char then[256] = "";
+    int w = 1280, h = 720, fps = 60, raw_hevc = 0, follow = 0, pictures = 0, again = 0, w2 = 0, h2 = 0, seconds = 8; double jitter = 0; char then[256] = "";
     for (int i = 3; i < argc; i++) {
         if (!strncmp(argv[i], "--width=", 8)) w = atoi(argv[i] + 8);
         else if (!strncmp(argv[i], "--height=", 9)) h = atoi(argv[i] + 9);
@@ -112,6 +125,7 @@ static int cmd_replay(int argc, char **argv) {
         else if (!strncmp(argv[i], "--jitter=", 9)) jitter = atof(argv[i] + 9);
         else if (!strncmp(argv[i], "--then=", 7)) { if (sscanf(argv[i] + 7, "%255[^,],%d,%d", then, &w2, &h2) != 3) return 2; if (!again) again = 1; }   /* with --pictures: another film of another size, by turns */
         else if (!strncmp(argv[i], "--again=", 8)) again = atoi(argv[i] + 8);
+        else if (!strncmp(argv[i], "--seconds=", 10)) seconds = atoi(argv[i] + 10);
     }
     if (fps < 1) fps = 60;
     if (!raw_hevc && !pictures) { fprintf(stderr, "fpvos_view: --raw-hevc or --pictures\n"); return 2; }
@@ -145,7 +159,7 @@ static int cmd_replay(int argc, char **argv) {
         return 1;
     }
 
-    replay_ctx rc = { .vout = vout, .frame_us = (uint32_t)(1000000 / fps), .next_pts = mono_us(), .submitted = 0, .follow = follow, .fps = (unsigned)fps };
+    replay_ctx rc = { .vout = vout, .frame_us = (uint32_t)(1000000 / fps), .next_pts = mono_us(), .submitted = 0, .follow = follow, .fps = (unsigned)fps, .seconds = seconds > 0 && seconds <= 60 ? seconds : 8 };
     if (follow == 2) fpvos_video_pace(vout);
     if (follow == 1) fprintf(stderr, "fpvos_view: the panel %s\n", fpvos_video_follow(vout, (unsigned)fps) == 0 ? "follows" : "cannot follow");
     fprintf(stderr, "fpvos_view: replaying %s (%ld B, %dx%d @ %d fps, %s)\n",
